@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>optical-litho · Zero-Burn Calibration</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-2: #182032;
+      --border: #253047;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #162238 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 16px 48px;
+    }
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .disc-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: conic-gradient(from 0deg, #38bdf8, #818cf8, #34d399, #fbbf24, #38bdf8);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+    }
+    .disc-icon::after {
+      content: "";
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--bg);
+      border: 2px solid rgba(255,255,255,0.65);
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: 0.3px;
+    }
+    .subtitle {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .lang-btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .lang-btn:hover { border-color: var(--accent); }
+    .card {
+      background: rgba(18, 24, 38, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 600;
+      margin: 0 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .badge.ok {
+      background: rgba(52, 211, 153, 0.14);
+      color: var(--ok);
+      border-color: rgba(52, 211, 153, 0.35);
+    }
+    .badge.warn {
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--warn);
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    select, input[type="text"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 14px;
+      outline: none;
+    }
+    select:focus, input:focus { border-color: var(--accent); }
+    button.primary {
+      background: var(--accent);
+      color: #06101b;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.secondary {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button.secondary:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .kv {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 14px;
+    }
+    .kv .k {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .kv .v {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      word-break: break-all;
+    }
+    .preset-group {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .preset-opt {
+      flex: 1 1 220px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .preset-opt.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.1);
+    }
+    .preset-opt .title {
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .preset-opt .desc {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .progress-wrap {
+      margin-top: 16px;
+      display: none;
+    }
+    .progress-wrap.show { display: block; }
+    .progress-bar-bg {
+      height: 10px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+      transition: width 0.35s ease;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 8px;
+      font-family: var(--mono);
+    }
+    .alert {
+      margin-top: 14px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.5;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert.err {
+      background: rgba(248, 113, 113, 0.12);
+      border: 1px solid rgba(248, 113, 113, 0.4);
+      color: #fecaca;
+    }
+    .alert.warn {
+      background: rgba(251, 191, 36, 0.12);
+      border: 1px solid rgba(251, 191, 36, 0.4);
+      color: #fde68a;
+    }
+    .result-section { display: none; }
+    .result-section.show { display: block; }
+    pre.json-box {
+      margin: 14px 0 0;
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: #bae6fd;
+      overflow-x: auto;
+      line-height: 1.55;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+    .toast {
+      font-size: 12.5px;
+      color: var(--ok);
+      align-self: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="disc-icon"></div>
+        <div>
+          <h1>optical-litho</h1>
+          <div class="subtitle" data-i18n="subtitle">Zero-Burn Blank DVD-R Geometry Calibration</div>
+        </div>
+      </div>
+      <button class="lang-btn" id="langBtn">中文 / EN</button>
+    </header>
+
+    <!-- 1. Drive & Disc Info -->
+    <section class="card">
+      <div class="card-title">
+        <span data-i18n="sec_drive">1. Drive & Disc Info</span>
+        <span class="badge" id="discBadge" data-i18n="status_idle">Not Checked</span>
+      </div>
+      <div class="row">
+        <label for="driveSelect" style="font-size:13.5px;color:var(--muted);" data-i18n="drive_label">Optical Drive:</label>
+        <select id="driveSelect" style="min-width:110px;"></select>
+        <input id="driveManual" type="text" maxlength="3" placeholder="F:" style="width:70px;" title="Drive letter" />
+        <button class="secondary" id="refreshBtn" data-i18n="btn_refresh">Read Info</button>
+      </div>
+      <div class="info-grid">
+        <div class="kv"><div class="k" data-i18n="k_drive">Drive Model</div><div class="v" id="vDrive">—</div></div>
+        <div class="kv"><div class="k" data-i18n="k_profile">Media Profile</div><div class="v" id="vProfile">—</div></div>
+        <div class="kv"><div class="k" data-i18n="k_state">Disc State</div><div class="v" id="vState">—</div></div>
+        <div class="kv"><div class="k" data-i18n="k_mid">Media ID (MID)</div><div class="v" id="vMid">—</div></div>
+      </div>
+      <div class="alert err" id="infoErr"></div>
+    </section>
+
+    <!-- 2. Zero-Burn Calibration -->
+    <section class="card">
+      <div class="card-title">
+        <span data-i18n="sec_cal">2. Zero-Burn Calibration (Blank DVD-R)</span>
+        <span class="badge" data-i18n="badge_3p">3-Parameter Default</span>
+      </div>
+      <div class="preset-group">
+        <div class="preset-opt active" data-anchors="40" data-window="3.0" id="optHigh">
+          <div class="title" data-i18n="preset_high_t">High Precision (40 × 3.0s) · Default</div>
+          <div class="desc" data-i18n="preset_high_d">~2.5 min · Best accuracy (~0.14° RMS), recommended for new disc batches</div>
+        </div>
+        <div class="preset-opt" data-anchors="25" data-window="2.0" id="optFast">
+          <div class="title" data-i18n="preset_fast_t">Fast Scan (25 × 2.0s)</div>
+          <div class="desc" data-i18n="preset_fast_d">~1.1 min · Quick calibration (~0.30° RMS)</div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:16px;">
+        <button class="primary" id="startBtn" data-i18n="btn_start">Start Zero-Burn Calibration</button>
+        <span id="calStatusText" style="font-size:13px;color:var(--muted);"></span>
+      </div>
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
+        <div class="progress-meta">
+          <span id="progressStep">0%</span>
+          <span id="progressTimer">00:00</span>
+        </div>
+      </div>
+      <div class="alert err" id="calErr"></div>
+    </section>
+
+    <!-- 3. Calibration Results & Export -->
+    <section class="card result-section" id="resultSection">
+      <div class="card-title">
+        <span data-i18n="sec_result">3. Calibration Result (DiscImageStudio 3-Parameter Preset)</span>
+        <span class="badge ok" id="resBadge">OK</span>
+      </div>
+      <div class="info-grid">
+        <div class="kv"><div class="k">innerRadiusMm</div><div class="v" id="rInner">—</div></div>
+        <div class="kv"><div class="k">outerRadiusMm</div><div class="v" id="rOuter">—</div></div>
+        <div class="kv"><div class="k">pitchLinear</div><div class="v" id="rC1">—</div></div>
+        <div class="kv"><div class="k">pitchQuadratic / Cubic</div><div class="v" id="rC23">0.0 / 0.0</div></div>
+        <div class="kv"><div class="k">totalSectors</div><div class="v" id="rSectors">—</div></div>
+        <div class="kv"><div class="k">channelBitLengthNm</div><div class="v" id="rChBit">—</div></div>
+        <div class="kv"><div class="k" data-i18n="k_rms">Phase Residual RMS</div><div class="v" id="rRms">—</div></div>
+        <div class="kv"><div class="k" data-i18n="k_inliers">Inliers / Rejected</div><div class="v" id="rInliers">—</div></div>
+      </div>
+      <div class="alert warn" id="warnBox"></div>
+      <pre class="json-box" id="jsonPreview"></pre>
+      <div class="actions">
+        <button class="primary" id="downloadBtn" data-i18n="btn_download">Export JSON File</button>
+        <button class="secondary" id="copyBtn" data-i18n="btn_copy">Copy JSON</button>
+        <span class="toast" id="copyToast"></span>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const I18N = {
+      en: {
+        subtitle: "Zero-Burn Blank DVD-R Geometry Calibration",
+        sec_drive: "1. Drive & Disc Info",
+        status_idle: "Not Checked",
+        status_blank: "Blank · Ready",
+        status_nonblank: "Non-Blank",
+        drive_label: "Optical Drive:",
+        btn_refresh: "Read Info",
+        k_drive: "Drive Model",
+        k_profile: "Media Profile",
+        k_state: "Disc State",
+        k_mid: "Media ID (MID)",
+        sec_cal: "2. Zero-Burn Calibration (Blank DVD-R)",
+        badge_3p: "3-Parameter Default",
+        preset_high_t: "High Precision (40 × 3.0s) · Default",
+        preset_high_d: "~2.5 min · Best accuracy (~0.14° RMS), recommended for new disc batches",
+        preset_fast_t: "Fast Scan (25 × 2.0s)",
+        preset_fast_d: "~1.1 min · Quick calibration (~0.30° RMS)",
+        btn_start: "Start Zero-Burn Calibration",
+        btn_running: "Calibrating...",
+        sec_result: "3. Calibration Result (DiscImageStudio 3-Parameter Preset)",
+        k_rms: "Phase Residual RMS",
+        k_inliers: "Inliers / Rejected",
+        btn_download: "Export JSON File",
+        btn_copy: "Copy JSON",
+        copied: "Copied to clipboard!",
+        scanning_hint: "Non-destructively reading blank disc pre-groove geometry...",
+        done_hint: "Calibration complete! Disc remains 100% blank.",
+        no_drive: "Please select or enter an optical drive letter.",
+        warnings_title: "Calibration Warnings:"
+      },
+      zh: {
+        subtitle: "空白 DVD-R 免刻录几何自动标定",
+        sec_drive: "1. 光驱与光盘基础信息",
+        status_idle: "未检测",
+        status_blank: "空白盘 · 就绪",
+        status_nonblank: "非空白盘",
+        drive_label: "光驱盘符：",
+        btn_refresh: "读取信息",
+        k_drive: "光驱型号",
+        k_profile: "介质类型",
+        k_state: "光盘状态",
+        k_mid: "盘片 Media ID",
+        sec_cal: "2. 空白盘免刻录标定",
+        badge_3p: "默认 3 参数导出",
+        preset_high_t: "高精度模式（40 × 3.0s）· 默认",
+        preset_high_d: "约 2.5 分钟 · 最高精度（约 0.14° RMS），推荐新批号光盘使用",
+        preset_fast_t: "快速模式（25 × 2.0s）",
+        preset_fast_d: "约 1.1 分钟 · 快速标定（约 0.30° RMS）",
+        btn_start: "开始免刻录标定",
+        btn_running: "标定中...",
+        sec_result: "3. 标定结果（DiscImageStudio 3 参数预设）",
+        k_rms: "相位残差 RMS",
+        k_inliers: "有效点 / 已忽略",
+        btn_download: "导出为 JSON 文件",
+        btn_copy: "复制 JSON",
+        copied: "已复制到剪贴板！",
+        scanning_hint: "正在无损读取空白盘几何信息，请勿弹出光驱...",
+        done_hint: "标定完成！当前光盘仍保持 100% 空白可刻录。",
+        no_drive: "请先选择或输入光驱盘符。",
+        warnings_title: "标定告警提示："
+      }
+    };
+
+    let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+    let selectedAnchors = 40;
+    let selectedWindow = 3.0;
+    let lastPreset = null;
+    let timerHandle = null;
+    let activeES = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function applyLang() {
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (I18N[lang][key]) el.textContent = I18N[lang][key];
+      });
+    }
+
+    $("langBtn").addEventListener("click", () => {
+      lang = lang === "en" ? "zh" : "en";
+      applyLang();
+    });
+
+    function getDrive() {
+      const manual = $("driveManual").value.trim();
+      if (manual) return manual.replace(/[:\\/]/g, "").toUpperCase();
+      return $("driveSelect").value;
+    }
+
+    async function loadDrives() {
+      try {
+        const res = await fetch("/api/drives");
+        const data = await res.json();
+        const sel = $("driveSelect");
+        sel.innerHTML = "";
+        (data.drives || []).forEach((d) => {
+          const opt = document.createElement("option");
+          opt.value = d;
+          opt.textContent = `${d}:`;
+          sel.appendChild(opt);
+        });
+        if (data.drives && data.drives.length > 0) {
+          $("driveManual").value = data.drives[0];
+          await refreshInfo();
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    $("driveSelect").addEventListener("change", () => {
+      $("driveManual").value = $("driveSelect").value;
+    });
+
+    async function refreshInfo() {
+      const drive = getDrive();
+      $("infoErr").classList.remove("show");
+      if (!drive) {
+        $("infoErr").textContent = I18N[lang].no_drive;
+        $("infoErr").classList.add("show");
+        return;
+      }
+      $("refreshBtn").disabled = true;
+      try {
+        const res = await fetch(`/api/info?drive=${encodeURIComponent(drive)}`);
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "Failed to read drive info");
+        const info = data.info || {};
+        $("vDrive").textContent = info.drive || "—";
+        $("vProfile").textContent = info.profile || "—";
+        $("vState").textContent = info.discstate || "—";
+        $("vMid").textContent = info.media_id || "—";
+        const badge = $("discBadge");
+        const isBlank = (info.discstate || "").toLowerCase().includes("blank");
+        badge.className = "badge " + (isBlank ? "ok" : "warn");
+        badge.textContent = isBlank ? I18N[lang].status_blank : I18N[lang].status_nonblank;
+      } catch (e) {
+        $("infoErr").textContent = e.message;
+        $("infoErr").classList.add("show");
+      } finally {
+        $("refreshBtn").disabled = false;
+      }
+    }
+
+    $("refreshBtn").addEventListener("click", refreshInfo);
+
+    document.querySelectorAll(".preset-opt").forEach((el) => {
+      el.addEventListener("click", () => {
+        document.querySelectorAll(".preset-opt").forEach((x) => x.classList.remove("active"));
+        el.classList.add("active");
+        selectedAnchors = parseInt(el.dataset.anchors, 10);
+        selectedWindow = parseFloat(el.dataset.window);
+      });
+    });
+
+    function fmtSec(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, "0");
+      const s = String(Math.floor(sec % 60)).padStart(2, "0");
+      return `${m}:${s}`;
+    }
+
+    function setBusy(busy) {
+      $("startBtn").disabled = busy;
+      $("refreshBtn").disabled = busy;
+      $("startBtn").textContent = busy ? I18N[lang].btn_running : I18N[lang].btn_start;
+    }
+
+    $("startBtn").addEventListener("click", () => {
+      const drive = getDrive();
+      $("calErr").classList.remove("show");
+      if (!drive) {
+        $("calErr").textContent = I18N[lang].no_drive;
+        $("calErr").classList.add("show");
+        return;
+      }
+      if (activeES) activeES.close();
+
+      setBusy(true);
+      $("resultSection").classList.remove("show");
+      $("progressWrap").classList.add("show");
+      $("progressFill").style.width = "3%";
+      $("calStatusText").textContent = I18N[lang].scanning_hint;
+
+      const estTotalSec = selectedAnchors * (selectedWindow + 0.65);
+      const t0 = Date.now();
+      clearInterval(timerHandle);
+      timerHandle = setInterval(() => {
+        const elapsed = (Date.now() - t0) / 1000;
+        $("progressTimer").textContent = `${fmtSec(elapsed)} / ~${fmtSec(estTotalSec)}`;
+        const estPct = Math.min(95, Math.max(3, (elapsed / estTotalSec) * 100));
+        $("progressFill").style.width = `${estPct.toFixed(1)}%`;
+        $("progressStep").textContent = `${estPct.toFixed(0)}%`;
+      }, 400);
+
+      const url = `/api/calibrate?drive=${encodeURIComponent(drive)}&anchors=${selectedAnchors}&window=${selectedWindow}`;
+      const es = new EventSource(url);
+      activeES = es;
+
+      es.addEventListener("progress", (ev) => {
+        const d = JSON.parse(ev.data);
+        const pct = Math.min(99, (d.done / d.total) * 100);
+        $("progressFill").style.width = `${pct.toFixed(1)}%`;
+        $("progressStep").textContent = `${d.done} / ${d.total} (${d.lba})`;
+      });
+
+      es.addEventListener("complete", (ev) => {
+        es.close();
+        clearInterval(timerHandle);
+        setBusy(false);
+        const payload = JSON.parse(ev.data);
+        lastPreset = payload.preset;
+        const s = payload.summary;
+
+        $("progressFill").style.width = "100%";
+        $("progressStep").textContent = "100%";
+        $("calStatusText").textContent = I18N[lang].done_hint;
+
+        $("rInner").textContent = lastPreset.innerRadiusMm.toFixed(7);
+        $("rOuter").textContent = lastPreset.outerRadiusMm.toFixed(7);
+        $("rC1").textContent = lastPreset.pitchLinear.toExponential(5);
+        $("rC23").textContent = `${lastPreset.pitchQuadratic} / ${lastPreset.pitchCubic}`;
+        $("rSectors").textContent = String(lastPreset.totalSectors);
+        $("rChBit").textContent = String(lastPreset.channelBitLengthNm);
+        $("rRms").textContent = `${s.phase_rms_deg.toFixed(3)}°`;
+        $("rInliers").textContent = `${s.inlier_count} / ${s.rejected_count}`;
+
+        const warnBox = $("warnBox");
+        if (s.warnings && s.warnings.length > 0) {
+          warnBox.innerHTML = `<strong>${I18N[lang].warnings_title}</strong><br>` +
+            s.warnings.map((w) => `• [${w.kind}] ${w.message}`).join("<br>");
+          warnBox.classList.add("show");
+        } else {
+          warnBox.classList.remove("show");
+        }
+
+        $("jsonPreview").textContent = JSON.stringify(lastPreset, null, 2);
+        $("resultSection").classList.add("show");
+      });
+
+      es.addEventListener("error", (ev) => {
+        es.close();
+        clearInterval(timerHandle);
+        setBusy(false);
+        let msg = "Calibration failed or connection closed.";
+        if (ev.data) {
+          try { msg = JSON.parse(ev.data).message || msg; } catch (_) {}
+        }
+        $("calErr").textContent = msg;
+        $("calErr").classList.add("show");
+        $("calStatusText").textContent = "";
+      });
+    });
+
+    $("copyBtn").addEventListener("click", async () => {
+      if (!lastPreset) return;
+      await navigator.clipboard.writeText(JSON.stringify(lastPreset, null, 2));
+      $("copyToast").textContent = I18N[lang].copied;
+      setTimeout(() => { $("copyToast").textContent = ""; }, 2500);
+    });
+
+    $("downloadBtn").addEventListener("click", () => {
+      if (!lastPreset) return;
+      const slug = (lastPreset.id || "disc-preset").replace(/[^a-zA-Z0-9_-]/g, "_");
+      const blob = new Blob([JSON.stringify(lastPreset, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${slug}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    applyLang();
+    loadDrives();
+  </script>
+</body>
+</html>
