@@ -18,7 +18,12 @@ pub use mt1809::laser::{
 };
 pub use mt1809::servo_dsp::{RfEnvelope, RfEnvelopeMode};
 pub use mt1809::timer::{AngleTimerGuard, SampleMode};
-pub use mt1809::Mt1809Drive;
+pub use mt1809::{Mt1809Drive, PowerGateMode};
+pub use litho_transport::{
+    AtomicTelemetryPacket, DramRecordSummary, DramWaveformSample, LABELFLASH_MAIN_CHANNEL_BYTES,
+    LABELFLASH_MAX_WRITE_SECTORS, LABELFLASH_REQUIRES_CIRC, LABELFLASH_SECTOR_BYTES,
+    LABELFLASH_SUBCHANNEL_BYTES, LabelFlashDrawMode, LabelFlashModePage2D, LutConfigAck,
+};
 
 #[derive(Debug, Error)]
 pub enum HalError {
@@ -57,6 +62,16 @@ pub trait CalibrationHal {
 pub trait OpticalScanHal {
     fn read_rf_envelope(&mut self) -> Result<RfEnvelope>;
     fn read_sbad_dc(&mut self) -> Result<u16>;
+}
+
+/// DVD-R Raw PSN 原始写入默认安全下界（Lead-in 首个 16-扇区对齐安全起点 `0x023000`，严防误伤 `PSN < 0x022FA0` 的 PCA/RMA 校准区）。
+pub const DVD_RAW_PSN_SAFE_MIN: u32 = 0x02_3000;
+
+/// 原始物理扇区（Raw PSN）读写与缓存落盘能力 Trait（芯片无关；用于 Lead-in / 外圈超刻 / 任意 PSN 分段试烧）。
+pub trait RawPsnAccessHal {
+    fn raw_psn_read(&mut self, psn: u32, sector_count: u32) -> Result<Vec<u8>>;
+    fn raw_psn_write(&mut self, psn: u32, data: &[u8]) -> Result<()>;
+    fn synchronize_cache(&mut self, immed: bool) -> Result<()>;
 }
 
 /// 在线连续灰度激光功率调制与写策略控制能力 Trait（芯片无关）。

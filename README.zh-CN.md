@@ -28,11 +28,28 @@ cargo build --release --bin litho-core
 .\target\release\litho-core.exe calibrate F --export-dis my_disc_preset.json
 ```
 
+### 可选：刷入 MT1809 定制固件（仅限 Pioneer DVR-220L / QSI DDW-243S）
+
+如需启用高速 DRAM 录波标定、2D 激光功率查表与 LabelFlash 原生位流等高级能力，可在**确保托盘内无光盘**后刷入 `firmware/` 目录下的定制固件 **v2.5**（刷写期间切勿断电）：
+
+```powershell
+# 方式 1：右键“以管理员身份运行”脚本，或在管理员终端中执行（默认盘符 F:，也可传参指定盘符）
+.\firmware\flash_custom_fw.bat F:
+
+# 方式 2：在管理员终端中手动离线校验后刷入（需 Python 3）
+python .\firmware\flash_mt1809_fw.py --verify-only
+python .\firmware\flash_mt1809_fw.py --drive F: --flash
+
+# 随时可在管理员终端中恢复原厂 120605 固件
+.\firmware\restore_stock_fw.bat F:
+```
+
 ## 文档目录
 
 | 文档 | 说明 |
 | :--- | :--- |
 | [免刻录标定使用指南](./docs/zh-CN/zero-burn-calibration.md) | 空白盘免刻录标定原理概览、CLI 参数详解、DiscImageStudio 预设导入与告警说明。 |
+| [MT1809 定制固件与刷写工具](./firmware/README.md) | 最新 v2.5 定制固件、原厂恢复备份、SHA-256 校验和与详细刷入/回滚说明。 |
 | [HTML 图形界面（Web UI）](./apps/web-ui/README.md) | 零依赖浏览器图形界面，支持光驱基础信息查看、一键免刻录标定、屏幕展示与 JSON 导出。 |
 | [项目架构说明](./docs/zh-CN/architecture.md) | 四层工作区目录结构以及外部前端应用对接 `litho-core` 的方式。 |
 

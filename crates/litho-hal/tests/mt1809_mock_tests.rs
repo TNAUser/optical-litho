@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use litho_hal::mt1809::regs::*;
 use litho_hal::{
-    CalibrationHal, LaserModulationHal, Mt1809Drive, OpticalScanHal, RfEnvelopeMode, SampleMode,
+    CalibrationHal, LaserModulationHal, Mt1809Drive, OpticalScanHal, RawPsnAccessHal,
+    RfEnvelopeMode, SampleMode,
 };
 use litho_transport::mock::MockScsiTransport;
-use litho_transport::TransportError;
+use litho_transport::{DVD_ECC_BLOCK_SECTORS, DVD_SECTOR_BYTES, TransportError};
 
 /// 离线虚拟 MT1809 硬件状态机（64 KB XDATA/MMIO + Servo DSP + RF FIFO + 14-bit 定时器 + LPP）。
 struct VirtualMt1809 {
@@ -28,6 +29,9 @@ struct VirtualMt1809 {
     speed_calls: Vec<(u16, u16)>,
     streaming_calls: Vec<Vec<u8>>,
     reject_set_streaming: bool,
+    sync_cache_calls: Vec<u8>,
+    dram: HashMap<u32, Vec<u8>>,
+    raw_sectors: HashMap<u32, Vec<u8>>,
     auto_ack_power_refresh: bool,
     power_ack_countdown: u8,
 }
@@ -96,6 +100,9 @@ impl VirtualMt1809 {
             speed_calls: Vec::new(),
             streaming_calls: Vec::new(),
             reject_set_streaming: false,
+            sync_cache_calls: Vec::new(),
+            dram: HashMap::new(),
+            raw_sectors: HashMap::new(),
             auto_ack_power_refresh: true,
             power_ack_countdown: 0,
         }
@@ -176,6 +183,106 @@ impl VirtualMt1809 {
                     self.spindle_awake = true;
                 }
                 Ok(vec![])
+            }
+            0x1E => Ok(vec![]),
+            0x35 => {
+                self.sync_cache_calls.push(cdb[1]);
+                Ok(vec![])
+            }
+            0x5A if cdb.len() == 10 && cdb[2] == 0x2D => {
+                let mut resp = vec![0u8; 200];
+                resp[8] = 0x2D;
+                resp[9] = 0xBE;
+                resp[8 + 0x09] = 0x06;
+                resp[8 + 0x0A] = 0x01;
+                resp[8 + 0x24..8 + 0x28].copy_from_slice(&[0x05, 0xDC, 0x00, 0x01]);
+                resp[8 + 0x2A..8 + 0x2E].copy_from_slice(&[0x00, 0x28, 0x00, 0x01]);
+                resp[8 + 0x34..8 + 0x36].copy_from_slice(&[0x00, 0x02]);
+                resp[8 + 0x4C..8 + 0x4E].copy_from_slice(&40u16.to_be_bytes());
+                resp[8 + 0x54..8 + 0x5C]
+                    .copy_from_slice(&[0x05, 0xDC, 0x00, 0x01, 0x00, 0x28, 0x00, 0x01]);
+                Ok(resp)
+            }
+            0x55 if cdb.len() == 12 && payload.len() == 0xC8 && payload[0x08] == 0x2D => {
+                // 仿真 MODE SELECT(10) Page 0x2D (LabelFlash 激活标志 XDATA[0x818B])
+                self.mem[0x818B] = payload[0x10];
+                Ok(vec![])
+            }
+            0xAA if cdb.len() == 12 && cdb[10] == 0x74 && cdb[11] == 0x47 => {
+                let psn = ((cdb[3] as u32) << 16) | ((cdb[4] as u32) << 8) | (cdb[5] as u32);
+                self.raw_sectors.insert(psn, payload.to_vec());
+                Ok(vec![])
+            }
+            0xAA if cdb.len() == 12 && cdb[10] == 0x00 && cdb[11] == 0x00 => {
+                // 仿真 LabelFlash / Phase B WRITE(12)
+                let lba = u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]);
+                self.raw_sectors.insert(lba, payload.to_vec());
+                Ok(vec![])
+            }
+            0xA8 if cdb.len() == 12 && cdb[10] == 0x74 && cdb[11] == 0x47 => {
+                let psn = ((cdb[3] as u32) << 16) | ((cdb[4] as u32) << 8) | (cdb[5] as u32);
+                let data = self
+                    .raw_sectors
+                    .get(&psn)
+                    .cloned()
+                    .unwrap_or_else(|| vec![0u8; read_len]);
+                Ok(data[..read_len.min(data.len())].to_vec())
+            }
+            0xF1 if cdb[1] == 0xE0 => {
+                if self.mem[XDATA_GUARD_HEAD as usize] == 0xFF {
+                    return Err(TransportError::ScsiSense {
+                        status: 0x02,
+                        sk: 0x05,
+                        asc: 0x20,
+                        ascq: 0x00,
+                    });
+                }
+                let mut pkt = vec![0u8; 20];
+                pkt[19] = litho_transport::CUSTOM_FW_MAGIC_TAIL;
+                Ok(pkt)
+            }
+            0xF1 if cdb[1] == 0xE1 => {
+                let addr = ((cdb[3] as u32) << 16) | ((cdb[4] as u32) << 8) | (cdb[5] as u32);
+                let count = u16::from_be_bytes([cdb[6], cdb[7]]) as usize;
+                let timer_armed = self.mem[REG_SYNC_MODE as usize] == 0x03
+                    && (self.mem[REG_SYNC_CNT_HI as usize] & 0x40) != 0;
+                let mut buf = vec![0u8; count * 16];
+                for i in 0..count {
+                    let base = i * 16;
+                    buf[base] = 0x08;
+                    buf[base + 1] = 0x9D;
+                    buf[base + 2] = (i & 0x3F) as u8;
+                    // 若角度定时器已开启，写入非零递增 timer14
+                    if timer_armed {
+                        let t14 = ((i * 10) & 0x3FFF) as u16 | 0x4000;
+                        buf[base + 3] = (t14 >> 8) as u8;
+                        buf[base + 4] = (t14 & 0xFF) as u8;
+                    }
+                    // 模拟真机 MMIO[0x51E1:0x51E2] 带 bit15=1 标志位 (0x8CD7 = 0x8000 | 3287)
+                    buf[base + 5] = 0x8C;
+                    buf[base + 6] = 0xD7;
+                }
+                self.dram.insert(addr, buf);
+                Ok(vec![0xE1, 0x00, cdb[6], cdb[7], cdb[3], cdb[4], cdb[5], 0xA5])
+            }
+            0xF1 if cdb[1] == 0xE2 && cdb[2] == 0x00 => {
+                let start = u16::from_be_bytes([cdb[4], cdb[5]]) as usize;
+                let count = cdb[6] as usize;
+                Ok(self.mem[start..start + count].to_vec())
+            }
+            0xF1 if cdb[1] == 0x05 => {
+                let addr = ((cdb[3] as u32) << 16) | ((cdb[4] as u32) << 8) | (cdb[5] as u32);
+                self.dram.insert(addr, payload.to_vec());
+                Ok(vec![])
+            }
+            0xF1 if cdb[1] == 0x06 => {
+                let addr = ((cdb[3] as u32) << 16) | ((cdb[4] as u32) << 8) | (cdb[5] as u32);
+                let data = self
+                    .dram
+                    .get(&addr)
+                    .cloned()
+                    .unwrap_or_else(|| vec![0u8; read_len]);
+                Ok(data[..read_len.min(data.len())].to_vec())
             }
             0xF1 if cdb[1] == 0x02 => {
                 let addr = u16::from_be_bytes([cdb[4], cdb[5]]);
@@ -489,4 +596,223 @@ fn laser_modulation_safety_lock_and_atomic_control() {
     assert_eq!(st.mem[XDATA_MAX_SPEED_C as usize], 0x04);
     // 策略重定向至 MCC 03RG20 (0x03)
     assert_eq!(st.mem[XDATA_DISC_IDX as usize], 0x03);
+}
+
+#[test]
+fn raw_psn_tg_write_read_safety_and_dram_dma() {
+    let (state, mut drive) = make_virtual_drive();
+    let block_bytes = DVD_SECTOR_BYTES * DVD_ECC_BLOCK_SECTORS as usize;
+    let payload = vec![0x3Cu8; block_bytes];
+
+    // 安全下界拦截：严禁误写 PCA/RMA 校准区（PSN < 0x023000）
+    assert!(drive.raw_psn_write(0x02_2000, &payload).is_err());
+
+    // Lead-in 安全区间（0x024000）写 -> SYNCHRONIZE CACHE -> 读回闭环
+    drive.raw_psn_write(0x02_4000, &payload).unwrap();
+    drive.synchronize_cache(false).unwrap();
+    let read_back = drive.raw_psn_read(0x02_4000, DVD_ECC_BLOCK_SECTORS).unwrap();
+    assert_eq!(read_back, payload);
+
+    // 外部 DRAM DMA（0xF1 0x05 / 0x06）写 -> 读回
+    let dram_data = vec![0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC];
+    drive.write_dram(0x15_8FC0, &dram_data).unwrap();
+    assert_eq!(drive.read_dram(0x15_8FC0, 6).unwrap(), dram_data);
+
+    let st = state.lock().unwrap();
+    assert_eq!(st.sync_cache_calls, vec![0x00]);
+    assert!(st.raw_sectors.contains_key(&0x02_4000));
+}
+
+#[test]
+fn labelflash_raw_bitstream_mode_and_canary_fail_loud() {
+    let (state, mut drive) = make_virtual_drive();
+    let raw_bits = vec![0xAAu8; DVD_SECTOR_BYTES * 2];
+
+    // 未解锁实时写调制安全开关时必须拒绝进入 Phase B / 写原始位流
+    assert!(drive.enter_raw_bitstream_mode(0x04, 0x05).is_err());
+    assert!(drive.write_raw_bitstream(0, &raw_bits).is_err());
+
+    // 解锁后一键进入 Phase B Raw Bitstream 模式
+    drive.enable_live_write_modulation(0x6000);
+    drive.enter_raw_bitstream_mode(0x01, 0x02).unwrap();
+    drive.check_control_block_canary().unwrap();
+    drive.write_raw_bitstream(0x0000_0020, &raw_bits).unwrap();
+
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.mem[XDATA_GUARD_HEAD as usize], CANARY_HEAD_VAL);
+        assert_eq!(st.mem[XDATA_GUARD_TAIL as usize], CANARY_TAIL_VAL);
+        assert_eq!(st.mem[XDATA_RAW_DIV_0 as usize], 0x01);
+        assert_eq!(st.mem[XDATA_RAW_DIV_1 as usize], 0x02);
+        assert_eq!(
+            st.mem[XDATA_M2_FLAGS as usize] & M2_FLAG_RAW_BITSTREAM_ENABLE,
+            M2_FLAG_RAW_BITSTREAM_ENABLE
+        );
+        assert_eq!(st.mem[0x818B], 0x01); // LabelFlash 激活标志
+        assert_eq!(st.raw_sectors.get(&0x0000_0020), Some(&raw_bits));
+    }
+
+    // Fail-Loud Canary 测试：模拟尾哨兵被踩踏或 WD_REASON == 0xE0 必须立刻返回 Err
+    state.lock().unwrap().mem[XDATA_GUARD_TAIL as usize] = 0x00;
+    assert!(drive.check_control_block_canary().is_err());
+    state.lock().unwrap().mem[XDATA_GUARD_TAIL as usize] = CANARY_TAIL_VAL;
+    state.lock().unwrap().mem[XDATA_WD_REASON as usize] = WD_REASON_CANARY_CORRUPT;
+    assert!(drive.check_control_block_canary().is_err());
+
+    // 安全退出 Phase B 模式
+    drive.exit_raw_bitstream_mode().unwrap();
+    let st = state.lock().unwrap();
+    assert_eq!(st.mem[0x818B], 0x00);
+    assert_eq!(
+        st.mem[XDATA_M2_FLAGS as usize] & M2_FLAG_RAW_BITSTREAM_ENABLE,
+        0
+    );
+}
+
+#[test]
+fn labelflash_complete_stream_2448_and_v25_flags() {
+    let (state, mut drive) = make_virtual_drive();
+    drive.enable_live_write_modulation(0x6000);
+
+    // v2.5 禁用欠功率重试位（M2_FLAGS.bit5）
+    drive.set_low_power_retry_disabled(true).unwrap();
+    assert_eq!(
+        state.lock().unwrap().mem[XDATA_M2_FLAGS as usize] & M2_FLAG_NO_LOW_PWR_RETRY,
+        M2_FLAG_NO_LOW_PWR_RETRY
+    );
+    drive.set_low_power_retry_disabled(false).unwrap();
+
+    // 完备 LabelFlash 流式进入（MODE SENSE -> 突变 -> MODE SELECT + bit4 + bit6 DVD 时钟对齐）
+    let page = drive
+        .enter_labelflash_stream_mode(50, Some(0), 0x01, 0x02, true)
+        .unwrap();
+    assert!(page.supports_labelflash());
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.mem[0x818B], 0x01);
+        assert_eq!(
+            st.mem[XDATA_M2_FLAGS as usize] & (M2_FLAG_RAW_BITSTREAM_ENABLE | M2_FLAG_RAW_DVD_CLK),
+            M2_FLAG_RAW_BITSTREAM_ENABLE | M2_FLAG_RAW_DVD_CLK
+        );
+    }
+
+    // 30 扇区 2448 B 自动切分为 26 + 4 两包，LBA 顺序推进
+    let stream = vec![0x4Au8; litho_hal::LABELFLASH_SECTOR_BYTES * 30];
+    drive.write_labelflash_stream_2448(0x0003_0000, &stream).unwrap();
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(
+            st.raw_sectors.get(&0x0003_0000).map(|v| v.len()),
+            Some(litho_hal::LABELFLASH_SECTOR_BYTES * 26)
+        );
+        assert_eq!(
+            st.raw_sectors.get(&0x0003_001A).map(|v| v.len()),
+            Some(litho_hal::LABELFLASH_SECTOR_BYTES * 4)
+        );
+    }
+
+    // 完备退出：SYNC CACHE -> Page 0x2D (enable=0) -> 清零 bit4/bit6 -> 解锁仓门
+    drive.exit_labelflash_stream_mode(&page).unwrap();
+    let st = state.lock().unwrap();
+    assert_eq!(st.mem[0x818B], 0x00);
+    assert_eq!(
+        st.mem[XDATA_M2_FLAGS as usize] & (M2_FLAG_RAW_BITSTREAM_ENABLE | M2_FLAG_RAW_DVD_CLK),
+        0
+    );
+}
+
+#[test]
+fn record_dram_waveform_safety_guards_and_unchecked() {
+    let (state, mut drive) = make_virtual_drive();
+
+    // 1. 黄金安全区 [0x14_8000, 0x14_C000) 内且 M2_FLAGS.bit3=0 时正常放行（满 1024 点 = 16 KB）
+    let samples = drive
+        .record_dram_waveform(DEFAULT_SAFE_DRAM_BASE, 1024, 0x00, 0)
+        .unwrap();
+    assert_eq!(samples.len(), 1024);
+
+    // 2. 越界拒绝：旧 0x08_0000（Ring Buffer）、低于 0x14_8000（下保护带）、越过 0x14_C000（上保护带/日志区）
+    assert!(drive.record_dram_waveform(0x08_0000, 16, 0x00, 0).is_err());
+    assert!(drive.record_dram_waveform(0x14_7FF0, 16, 0x00, 0).is_err());
+    assert!(drive
+        .record_dram_waveform(DRAM_GOLD_SAFE_START, 1025, 0x00, 0)
+        .is_err());
+    assert!(drive.record_dram_waveform(0x14_BF00, 17, 0x00, 0).is_err());
+
+    // 3. Fail-Loud 2D LUT 重叠互斥检查（M2_FLAGS.bit3=1，LUT 占用 0x14_8000..0x14_9000 共 64 行 = 4 KB）
+    {
+        let mut st = state.lock().unwrap();
+        st.mem[XDATA_M2_FLAGS as usize] |= M2_FLAG_2D_LUT_ENABLE;
+        st.mem[XDATA_LUT_DRAM_HI as usize] = 0x14;
+        st.mem[XDATA_LUT_DRAM_MID as usize] = 0x80;
+        st.mem[XDATA_LUT_DRAM_LO as usize] = 0x00;
+        st.mem[XDATA_LUT_ROWS as usize] = 64; // 64 * 64 = 4096 B -> [0x14_8000, 0x14_9000)
+    }
+    // 重叠：立即 Fail-Loud 拒绝
+    let err = drive
+        .record_dram_waveform(0x14_8000, 16, 0x00, 0)
+        .unwrap_err();
+    assert!(err.to_string().contains("FAIL-LOUD"));
+    let err_edge = drive
+        .record_dram_waveform(0x14_8FF0, 2, 0x00, 0)
+        .unwrap_err();
+    assert!(err_edge.to_string().contains("overlaps active 2D power LUT"));
+
+    // 不重叠的后半段 [0x14_9000, 0x14_9100) 正常放行
+    let disjoint = drive.record_dram_waveform(0x14_9000, 16, 0x00, 0).unwrap();
+    assert_eq!(disjoint.len(), 16);
+
+    // 满 256 行（LUT_ROWS == 0 编码为 256 行 = 16 KB -> 占满整个黄金安全区）时任意黄金区录波均拒绝
+    state.lock().unwrap().mem[XDATA_LUT_ROWS as usize] = 0;
+    assert!(drive.record_dram_waveform(0x14_9000, 16, 0x00, 0).is_err());
+
+    // 4. 显式逃生口 record_dram_waveform_unchecked 可绕过边界与 LUT 互斥检查，探测高段 DRAM（0x19_0000）
+    let probe = drive
+        .record_dram_waveform_unchecked(0x19_0000, 32, 0x00, 0)
+        .unwrap();
+    assert_eq!(probe.len(), 32);
+    // 仍校验基本参数范围（count == 0 或 > 4095 拒绝）
+    assert!(drive
+        .record_dram_waveform_unchecked(0x19_0000, 0, 0x00, 0)
+        .is_err());
+    assert!(drive
+        .record_dram_waveform_unchecked(0x19_0000, 4096, 0x00, 0)
+        .is_err());
+}
+
+#[test]
+fn has_custom_firmware_hal_check() {
+    let (state, mut drive) = make_virtual_drive();
+    assert!(drive.has_custom_firmware());
+    // 模拟原厂固件拒绝 0xF1 0xE0 (05/20/00)
+    state.lock().unwrap().mem[XDATA_GUARD_HEAD as usize] = 0xFF;
+    assert!(!drive.has_custom_firmware());
+}
+
+#[test]
+fn record_dram_waveform_with_angle_timer_raii_and_fg_mask() {
+    let (state, mut drive) = make_virtual_drive();
+
+    // 正常组合录波：自动开启 14-bit 定时器、掩码 fg_period (0x8CD7 -> 0x0CD7)，退出后严格恢复 4 个寄存器
+    let samples = drive
+        .record_dram_waveform_with_angle_timer(DEFAULT_SAFE_DRAM_BASE, 16, 0x00, 0, 0)
+        .unwrap();
+    assert_eq!(samples.len(), 16);
+    assert_eq!(samples[1].timer14, 10);
+    assert_eq!(samples[0].fg_period, 0x0CD7);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.mem[REG_SYNC_MODE as usize], 0x00);
+        assert_eq!(st.mem[REG_SYNC_MUX as usize], 0x15 & 0x9F);
+        assert_eq!(st.mem[REG_SYNC_CNT_HI as usize], 0x12);
+        assert_eq!(st.mem[REG_SYNC_CNT_LO as usize], 0x34);
+    }
+
+    // 越界调用在开启定时器前即被安全护栏拒绝，寄存器保持原样
+    assert!(drive
+        .record_dram_waveform_with_angle_timer(0x08_0000, 16, 0x00, 0, 0)
+        .is_err());
+    let st = state.lock().unwrap();
+    assert_eq!(st.mem[REG_SYNC_MODE as usize], 0x00);
+    assert_eq!(st.mem[REG_SYNC_CNT_HI as usize], 0x12);
 }

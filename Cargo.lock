@@ -10,16 +10,17 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "litho-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "litho-hal",
+ "litho-transport",
  "serde",
  "thiserror",
 ]
 
 [[package]]
 name = "litho-hal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "litho-transport",
  "serde",
@@ -28,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "litho-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "litho-engine",
  "litho-hal",
@@ -39,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "litho-transport"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]

@@ -9,8 +9,8 @@ use std::fs;
 use std::process::ExitCode;
 
 use litho_engine::{
-    calibrate_disc, export_to_discimage, CalibrationConfig, CalibrationMode, PitchFitOrder,
-    DIS_DEFAULT_CHANNEL_BIT_NM, DVD_DEFAULT_TOTAL_SECTORS,
+    calibrate_disc, export_to_discimage, CalibrationConfig, CalibrationMode,
+    DramCalibrationSampler, PitchFitOrder, DIS_DEFAULT_CHANNEL_BIT_NM, DVD_DEFAULT_TOTAL_SECTORS,
 };
 use litho_hal::{Mt1809Drive, OpticalScanHal, SampleMode};
 
@@ -26,8 +26,9 @@ fn print_usage() {
     eprintln!();
     eprintln!("Calibrate Options:");
     eprintln!("  --mode blank|recorded      Calibration mode (default: blank)");
+    eprintln!("  --sampler auto|dram|legacy Sampling backend (default: auto; dram requires custom firmware)");
     eprintln!("  --anchors N                Number of radial anchors (default: 40 blank / 25 recorded)");
-    eprintln!("  --window S                 Sampling duration per anchor in seconds (default: 3.0 blank / 1.5 recorded)");
+    eprintln!("  --window S                 Sampling duration per anchor in seconds (default: 0.8 dram / 3.0 legacy blank)");
     eprintln!("  --settle S                 Spindle settle delay after seek in seconds (default: 0.55 blank / 0.40 recorded)");
     eprintln!("  --speed KBPS               Target drive read speed in KB/s (default: 2770 = 2x DVD)");
     eprintln!("  --lba-start HEX            Start LBA for calibration range (default: 0x004000)");
@@ -50,13 +51,25 @@ fn parse_u32_auto(s: &str) -> Result<u32, String> {
 fn cmd_info(drive_arg: &str) -> Result<(), String> {
     let mut drv = Mt1809Drive::open_spti(drive_arg).map_err(|e| e.to_string())?;
     let info = drv.get_drive_info().map_err(|e| e.to_string())?;
+    let custom_fw = drv.has_custom_firmware();
     println!("Drive     : {} {} (Rev {})", info.vendor, info.product, info.revision);
-    println!("Profile   : {} (0x{:04X})", info.profile_name, info.profile_id);
     println!(
-        "DiscState : 0x{:02X} ({})",
-        info.disc_status,
-        if info.is_blank() { "Blank" } else { "Recorded/Closed" }
+        "Firmware  : {}",
+        if custom_fw {
+            "Custom (DRAM Recorder)"
+        } else {
+            "Stock"
+        }
     );
+    println!("Profile   : {} (0x{:04X})", info.profile_name, info.profile_id);
+    let state_label = if info.profile_id == 0x0000 {
+        "No Disc"
+    } else if info.is_blank() {
+        "Blank"
+    } else {
+        "Recorded/Closed"
+    };
+    println!("DiscState : 0x{:02X} ({state_label})", info.disc_status);
     println!(
         "Media ID  : {}",
         if info.media_id.is_empty() { "N/A" } else { &info.media_id }
@@ -79,8 +92,16 @@ fn cmd_info(drive_arg: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SamplerChoice {
+    Auto,
+    Dram,
+    Legacy,
+}
+
 fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     let mut mode = CalibrationMode::BlankLpp;
+    let mut sampler = SamplerChoice::Auto;
     let mut anchors: Option<usize> = None;
     let mut window_s: Option<f64> = None;
     let mut settle_s: Option<f64> = None;
@@ -89,7 +110,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     let mut lba_end: Option<u32> = None;
     let mut out_path: Option<String> = None;
     let mut export_dis_path: Option<String> = None;
-    let mut fit_order = PitchFitOrder::Linear; // 默认 3 参数 (r0, r1, c1)
+    let mut fit_order: Option<PitchFitOrder> = None; // DRAM 高精度默认 5 参数，其余默认 3 参数
     let mut total_sectors: u32 = DVD_DEFAULT_TOTAL_SECTORS;
     let mut channel_bit_nm: f64 = DIS_DEFAULT_CHANNEL_BIT_NM;
 
@@ -103,6 +124,20 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
                     "blank" => CalibrationMode::BlankLpp,
                     "recorded" => CalibrationMode::RecordedSector,
                     other => return Err(format!("unknown mode '{other}' (use blank|recorded)")),
+                };
+            }
+            "--sampler" => {
+                i += 1;
+                let v = args.get(i).ok_or("--sampler requires a value")?;
+                sampler = match v.as_str() {
+                    "auto" => SamplerChoice::Auto,
+                    "dram" => SamplerChoice::Dram,
+                    "legacy" => SamplerChoice::Legacy,
+                    other => {
+                        return Err(format!(
+                            "unknown sampler '{other}' (use auto|dram|legacy)"
+                        ))
+                    }
                 };
             }
             "--anchors" => {
@@ -164,12 +199,12 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
             "--fit-order" => {
                 i += 1;
                 let v = args.get(i).ok_or("--fit-order requires 2, 3, or 5")?;
-                fit_order = match v.as_str() {
+                fit_order = Some(match v.as_str() {
                     "2" => PitchFitOrder::Constant,
                     "3" => PitchFitOrder::Linear,
                     "5" => PitchFitOrder::Cubic,
                     other => return Err(format!("invalid --fit-order '{other}' (use 2, 3, or 5)")),
-                };
+                });
             }
             "--total-sectors" => {
                 i += 1;
@@ -190,9 +225,31 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let mut cfg = match mode {
-        CalibrationMode::BlankLpp => CalibrationConfig::blank_dvdr_default(),
-        CalibrationMode::RecordedSector => CalibrationConfig::recorded_dvdr_default(),
+    let mut drv = Mt1809Drive::open_spti(drive_arg).map_err(|e| e.to_string())?;
+    let info = drv.get_drive_info().map_err(|e| e.to_string())?;
+    if info.profile_id == 0x0000 {
+        return Err(
+            "No disc detected in drive; please insert a DVD-R disc before calibrating".to_string(),
+        );
+    }
+    let has_custom_fw = drv.has_custom_firmware();
+    let use_dram = match sampler {
+        SamplerChoice::Auto => has_custom_fw,
+        SamplerChoice::Dram => {
+            if !has_custom_fw {
+                return Err(
+                    "DRAM recorder mode requires custom firmware (0xF1 0xE0/0xE1 not detected); use --sampler legacy on stock firmware".to_string()
+                );
+            }
+            true
+        }
+        SamplerChoice::Legacy => false,
+    };
+
+    let mut cfg = match (mode, use_dram) {
+        (CalibrationMode::BlankLpp, true) => CalibrationConfig::blank_dvdr_dram_default(),
+        (CalibrationMode::BlankLpp, false) => CalibrationConfig::blank_dvdr_default(),
+        (CalibrationMode::RecordedSector, _) => CalibrationConfig::recorded_dvdr_default(),
     };
     if let Some(a) = anchors {
         cfg.anchor_count = a;
@@ -213,19 +270,18 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         cfg.lba_end = end;
     }
 
-    let mut drv = Mt1809Drive::open_spti(drive_arg).map_err(|e| e.to_string())?;
-    let info = drv.get_drive_info().map_err(|e| e.to_string())?;
     match mode {
         CalibrationMode::BlankLpp => drv.set_sample_mode(SampleMode::BlankFast3Byte),
         CalibrationMode::RecordedSector => drv.set_sample_mode(SampleMode::Full24BitLpp),
     }
 
     println!(
-        "Calibrating {} {} | MID={} | Mode={:?} | Anchors={} | Window={:.2}s | Settle={:.2}s | LBA=0x{:06X}..0x{:06X}",
+        "Calibrating {} {} | MID={} | Mode={:?} | Sampler={} | Anchors={} | Window={:.2}s | Settle={:.2}s | LBA=0x{:06X}..0x{:06X}",
         info.vendor,
         info.product,
         if info.media_id.is_empty() { "N/A" } else { &info.media_id },
         cfg.mode,
+        if use_dram { "DRAM" } else { "Legacy" },
         cfg.anchor_count,
         cfg.window_s,
         cfg.settle_s,
@@ -233,7 +289,12 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         cfg.lba_end,
     );
 
-    let report = calibrate_disc(&mut drv, &cfg).map_err(|e| e.to_string())?;
+    let report = if use_dram {
+        let mut dram_hal = DramCalibrationSampler::new(&mut drv);
+        calibrate_disc(&mut dram_hal, &cfg).map_err(|e| e.to_string())?
+    } else {
+        calibrate_disc(&mut drv, &cfg).map_err(|e| e.to_string())?
+    };
 
     for m in &report.measurements {
         let tag = if m.is_outlier { " [OUTLIER-IGNORED]" } else { "" };
@@ -283,12 +344,18 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     }
 
     if let Some(path) = export_dis_path {
-        let preset = export_to_discimage(&report.model, total_sectors, channel_bit_nm, fit_order);
+        let resolved_fit_order = fit_order.unwrap_or(PitchFitOrder::Linear);
+        let preset = export_to_discimage(
+            &report.model,
+            total_sectors,
+            channel_bit_nm,
+            resolved_fit_order,
+        );
         let json = serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())?;
         fs::write(&path, json).map_err(|e| format!("write {path}: {e}"))?;
         println!(
             "Exported {:?} DiscImageStudio preset -> {path} (r0={:.7}, r1={:.7}, c1={:.5e}, c2={:.5e}, c3={:.5e}, RMS={:.4} deg)",
-            fit_order,
+            resolved_fit_order,
             preset.inner_radius_mm,
             preset.outer_radius_mm,
             preset.pitch_linear,

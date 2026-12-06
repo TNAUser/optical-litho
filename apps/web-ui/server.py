@@ -73,7 +73,7 @@ def parse_info_output(text: str) -> dict[str, str]:
         if ":" in line:
             k, v = line.split(":", 1)
             key = k.strip().lower().replace(" ", "_")
-            if key in ("drive", "profile", "discstate", "media_id"):
+            if key in ("drive", "firmware", "profile", "discstate", "media_id"):
                 info[key] = v.strip()
     return info
 
@@ -137,7 +137,15 @@ class LithoUiHandler(BaseHTTPRequestHandler):
                 return
 
             parsed_info = parse_info_output(proc.stdout)
-            self._send_json({"ok": True, "drive": drive, "info": parsed_info})
+            custom_fw = "custom" in parsed_info.get("firmware", "").lower()
+            self._send_json(
+                {
+                    "ok": True,
+                    "drive": drive,
+                    "custom_firmware": custom_fw,
+                    "info": parsed_info,
+                }
+            )
             return
 
         if parsed.path == "/api/calibrate":
@@ -146,10 +154,20 @@ class LithoUiHandler(BaseHTTPRequestHandler):
                 drive = sanitize_drive(qs.get("drive", [""])[0])
                 anchors = int(qs.get("anchors", ["40"])[0])
                 window_s = float(qs.get("window", ["3.0"])[0])
+                sampler = qs.get("sampler", ["auto"])[0].strip().lower()
+                if sampler not in ("auto", "dram", "legacy"):
+                    raise ValueError("sampler must be one of: auto, dram, legacy")
+                fit_order_raw = qs.get("fit_order", [""])[0].strip()
+                if fit_order_raw:
+                    fit_order = int(fit_order_raw)
+                    if fit_order not in (2, 3, 5):
+                        raise ValueError("fit_order must be one of: 2, 3, 5")
+                else:
+                    fit_order = 3
                 if not (4 <= anchors <= 120):
                     raise ValueError("anchors must be between 4 and 120")
-                if not (0.5 <= window_s <= 10.0):
-                    raise ValueError("window must be between 0.5 and 10.0 seconds")
+                if not (0.1 <= window_s <= 10.0):
+                    raise ValueError("window must be between 0.1 and 10.0 seconds")
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
@@ -169,16 +187,29 @@ class LithoUiHandler(BaseHTTPRequestHandler):
                     drive,
                     "--mode",
                     "blank",
+                    "--sampler",
+                    sampler,
                     "--anchors",
                     str(anchors),
                     "--window",
                     f"{window_s:.2f}",
+                    "--fit-order",
+                    str(fit_order),
                     "--out",
                     str(rep_path),
                     "--export-dis",
                     str(dis_path),
                 ]
-                self._send_sse("start", {"drive": drive, "anchors": anchors, "window_s": window_s})
+                self._send_sse(
+                    "start",
+                    {
+                        "drive": drive,
+                        "sampler": sampler,
+                        "fit_order": fit_order,
+                        "anchors": anchors,
+                        "window_s": window_s,
+                    },
+                )
 
                 proc = subprocess.Popen(
                     cmd,
@@ -233,6 +264,7 @@ class LithoUiHandler(BaseHTTPRequestHandler):
                         "preset": preset,
                         "summary": {
                             "media_id": report.get("media_id", ""),
+                            "fit_order": fit_order,
                             "s0": report["model"]["s0"],
                             "k": report["model"]["k"],
                             "phase_rms_deg": report.get("phase_rms_deg", 0.0),

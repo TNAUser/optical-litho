@@ -8,6 +8,7 @@
 
 pub mod calibrate;
 pub mod discimage;
+pub mod dram_sampler;
 pub mod ecma267;
 pub mod spiral;
 
@@ -20,6 +21,9 @@ pub use calibrate::{
 pub use discimage::{
     eval_discimage_phi, export_to_discimage, DiscImagePreset, PitchFitOrder,
     DIS_DEFAULT_CHANNEL_BIT_NM,
+};
+pub use dram_sampler::{
+    compute_delay_ticks, dram_samples_to_tracking, DramCalibrationSampler, DRAM_CALIB_SAMPLE_COUNT,
 };
 pub use ecma267::{
     render_ecc_block, DiscImageCalibrationReticle, Ecma267Tables, PolarPattern, BRIGHT_EFM_BYTE,

@@ -313,6 +313,7 @@
       </div>
       <div class="info-grid">
         <div class="kv"><div class="k" data-i18n="k_drive">Drive Model</div><div class="v" id="vDrive">—</div></div>
+        <div class="kv"><div class="k" data-i18n="k_firmware">Firmware</div><div class="v" id="vFirmware">—</div></div>
         <div class="kv"><div class="k" data-i18n="k_profile">Media Profile</div><div class="v" id="vProfile">—</div></div>
         <div class="kv"><div class="k" data-i18n="k_state">Disc State</div><div class="v" id="vState">—</div></div>
         <div class="kv"><div class="k" data-i18n="k_mid">Media ID (MID)</div><div class="v" id="vMid">—</div></div>
@@ -324,16 +325,40 @@
     <section class="card">
       <div class="card-title">
         <span data-i18n="sec_cal">2. Zero-Burn Calibration (Blank DVD-R)</span>
-        <span class="badge" data-i18n="badge_3p">3-Parameter Default</span>
+        <span class="badge" id="fitOrderBadge" data-i18n="badge_3p">3-Parameter Export</span>
+      </div>
+      <div class="preset-group" style="margin-bottom:12px;">
+        <div class="preset-opt" data-sampler="dram" id="samplerDram" style="opacity:0.55;">
+          <div class="title" data-i18n="sampler_dram_t">DRAM Recorder Mode · Zero-Jitter</div>
+          <div class="desc" id="samplerDramDesc" data-i18n="sampler_dram_d">On-chip high-speed capture (~55s total) · Auto-selected on custom firmware</div>
+        </div>
+        <div class="preset-opt active" data-sampler="legacy" id="samplerLegacy">
+          <div class="title" data-i18n="sampler_legacy_t">Legacy Mode · Stock Compatible</div>
+          <div class="desc" data-i18n="sampler_legacy_d">Standard host polling (~2.5 min total) · Works on unmodified stock firmware</div>
+        </div>
+      </div>
+      <div class="preset-group" style="margin-bottom:12px;">
+        <div class="preset-opt" data-preset="ultra" data-anchors="60" data-window="3.0" id="optUltra">
+          <div class="title" id="optUltraTitle" data-i18n="preset_ultra_t">Ultra Precision (60 × 3.0s)</div>
+          <div class="desc" id="optUltraDesc" data-i18n="preset_ultra_d">~3.8 min · Maximum density + low-coherence auto-retry</div>
+        </div>
+        <div class="preset-opt active" data-preset="high" data-anchors="40" data-window="3.0" id="optHigh">
+          <div class="title" id="optHighTitle" data-i18n="preset_high_t">High Precision (40 × 3.0s) · Default</div>
+          <div class="desc" id="optHighDesc" data-i18n="preset_high_d">~2.5 min · Best accuracy (~0.14° RMS), recommended for new disc batches</div>
+        </div>
+        <div class="preset-opt" data-preset="fast" data-anchors="25" data-window="2.0" id="optFast">
+          <div class="title" id="optFastTitle" data-i18n="preset_fast_t">Fast Scan (25 × 2.0s)</div>
+          <div class="desc" id="optFastDesc" data-i18n="preset_fast_d">~1.1 min · Quick calibration (~0.30° RMS)</div>
+        </div>
       </div>
       <div class="preset-group">
-        <div class="preset-opt active" data-anchors="40" data-window="3.0" id="optHigh">
-          <div class="title" data-i18n="preset_high_t">High Precision (40 × 3.0s) · Default</div>
-          <div class="desc" data-i18n="preset_high_d">~2.5 min · Best accuracy (~0.14° RMS), recommended for new disc batches</div>
+        <div class="preset-opt" data-fit="5" id="fitOrder5">
+          <div class="title" data-i18n="fit_5_t">5-Parameter Fit (r0, r1, c1, c2, c3)</div>
+          <div class="desc" data-i18n="fit_5_d">Eliminates inner/outer S-curve edge bend · Default for DRAM High Precision</div>
         </div>
-        <div class="preset-opt" data-anchors="25" data-window="2.0" id="optFast">
-          <div class="title" data-i18n="preset_fast_t">Fast Scan (25 × 2.0s)</div>
-          <div class="desc" data-i18n="preset_fast_d">~1.1 min · Quick calibration (~0.30° RMS)</div>
+        <div class="preset-opt active" data-fit="3" id="fitOrder3">
+          <div class="title" data-i18n="fit_3_t">3-Parameter Fit (r0, r1, c1)</div>
+          <div class="desc" data-i18n="fit_3_d">Linear track-pitch model · Robust default for Legacy / Fast scan</div>
         </div>
       </div>
       <div class="row" style="margin-top:16px;">
@@ -353,7 +378,7 @@
     <!-- 3. Calibration Results & Export -->
     <section class="card result-section" id="resultSection">
       <div class="card-title">
-        <span data-i18n="sec_result">3. Calibration Result (DiscImageStudio 3-Parameter Preset)</span>
+        <span id="secResultTitle" data-i18n="sec_result">3. Calibration Result (DiscImageStudio Preset)</span>
         <span class="badge ok" id="resBadge">OK</span>
       </div>
       <div class="info-grid">
@@ -382,23 +407,47 @@
         subtitle: "Zero-Burn Blank DVD-R Geometry Calibration",
         sec_drive: "1. Drive & Disc Info",
         status_idle: "Not Checked",
+        status_nodisc: "No Disc",
         status_blank: "Blank · Ready",
         status_nonblank: "Non-Blank",
         drive_label: "Optical Drive:",
         btn_refresh: "Read Info",
         k_drive: "Drive Model",
+        k_firmware: "Firmware",
+        fw_custom: "Custom FW (DRAM Ready)",
+        fw_stock: "Stock FW",
         k_profile: "Media Profile",
         k_state: "Disc State",
         k_mid: "Media ID (MID)",
         sec_cal: "2. Zero-Burn Calibration (Blank DVD-R)",
-        badge_3p: "3-Parameter Default",
+        badge_3p: "3-Parameter Export",
+        badge_5p: "5-Parameter Export",
+        fit_5_t: "5-Parameter Fit (r0, r1, c1, c2, c3)",
+        fit_5_d: "High-order cubic model · Advanced option (may overfit noise)",
+        fit_3_t: "3-Parameter Fit (r0, r1, c1) · Recommended",
+        fit_3_d: "Linear track-pitch model · Most robust default across all modes",
+        sampler_dram_t: "DRAM Recorder Mode · Zero-Jitter",
+        sampler_dram_d: "On-chip high-speed capture (~50s total) · Recommended on custom firmware",
+        sampler_dram_unavail: "Requires custom firmware (not detected on current drive)",
+        sampler_legacy_t: "Legacy Mode · Stock Compatible",
+        sampler_legacy_d: "Standard host polling (~2.5 min total) · Works on stock firmware",
+        preset_ultra_t: "Ultra Precision (60 × 3.0s)",
+        preset_ultra_d: "~3.8 min · Maximum density + low-coherence auto-retry",
         preset_high_t: "High Precision (40 × 3.0s) · Default",
         preset_high_d: "~2.5 min · Best accuracy (~0.14° RMS), recommended for new disc batches",
         preset_fast_t: "Fast Scan (25 × 2.0s)",
         preset_fast_d: "~1.1 min · Quick calibration (~0.30° RMS)",
+        preset_ultra_dram_t: "Ultra Precision (60 × 1.2s) · DRAM",
+        preset_ultra_dram_d: "~1.8 min · 60 anchors + auto-retry, ruler-grade straightness",
+        preset_high_dram_t: "High Precision (40 × 0.8s) · DRAM Default",
+        preset_high_dram_d: "~50 sec · Zero OS jitter, highest accuracy",
+        preset_fast_dram_t: "Fast Scan (25 × 0.6s) · DRAM",
+        preset_fast_dram_d: "~26 sec · Ultra-fast zero-jitter scan",
         btn_start: "Start Zero-Burn Calibration",
         btn_running: "Calibrating...",
-        sec_result: "3. Calibration Result (DiscImageStudio 3-Parameter Preset)",
+        sec_result: "3. Calibration Result (DiscImageStudio Preset)",
+        sec_result_3p: "3. Calibration Result (DiscImageStudio 3-Parameter Preset)",
+        sec_result_5p: "3. Calibration Result (DiscImageStudio 5-Parameter Preset)",
         k_rms: "Phase Residual RMS",
         k_inliers: "Inliers / Rejected",
         btn_download: "Export JSON File",
@@ -407,29 +456,54 @@
         scanning_hint: "Non-destructively reading blank disc pre-groove geometry...",
         done_hint: "Calibration complete! Disc remains 100% blank.",
         no_drive: "Please select or enter an optical drive letter.",
+        no_disc_err: "No disc detected. Please insert a blank DVD-R disc and click 'Read Info'.",
         warnings_title: "Calibration Warnings:"
       },
       zh: {
         subtitle: "空白 DVD-R 免刻录几何自动标定",
         sec_drive: "1. 光驱与光盘基础信息",
         status_idle: "未检测",
+        status_nodisc: "未放入光盘",
         status_blank: "空白盘 · 就绪",
         status_nonblank: "非空白盘",
         drive_label: "光驱盘符：",
         btn_refresh: "读取信息",
         k_drive: "光驱型号",
+        k_firmware: "固件状态",
+        fw_custom: "魔改固件（支持 DRAM 录波）",
+        fw_stock: "原厂固件",
         k_profile: "介质类型",
         k_state: "光盘状态",
         k_mid: "盘片 Media ID",
         sec_cal: "2. 空白盘免刻录标定",
-        badge_3p: "默认 3 参数导出",
+        badge_3p: "3 参数导出",
+        badge_5p: "5 参数导出",
+        fit_5_t: "5 参数高阶拟合（r0, r1, c1, c2, c3）",
+        fit_5_d: "高阶三次模型 · 进阶选项（系数共线，易受噪声影响）",
+        fit_3_t: "3 参数标准拟合（r0, r1, c1）· 推荐默认",
+        fit_3_d: "线性轨距模型 · 全模式最稳健，抗干扰强",
+        sampler_dram_t: "DRAM 录波模式 · 零抖动",
+        sampler_dram_d: "芯片内部高速录波（约 50 秒完成）· 检测到魔改固件时默认启用",
+        sampler_dram_unavail: "需刷入魔改固件（当前光驱未检测到）",
+        sampler_legacy_t: "传统模式 · 原厂兼容",
+        sampler_legacy_d: "标准主机轮询（约 2.5 分钟完成）· 原厂固件可用",
+        preset_ultra_t: "极限模式（60 × 3.0s）",
+        preset_ultra_d: "约 3.8 分钟 · 最高密度 + 低相干自动重采，直尺级精度",
         preset_high_t: "高精度模式（40 × 3.0s）· 默认",
         preset_high_d: "约 2.5 分钟 · 最高精度（约 0.14° RMS），推荐新批号光盘使用",
         preset_fast_t: "快速模式（25 × 2.0s）",
         preset_fast_d: "约 1.1 分钟 · 快速标定（约 0.30° RMS）",
+        preset_ultra_dram_t: "极限模式（60 × 1.2s）· DRAM",
+        preset_ultra_dram_d: "约 1.8 分钟 · 60 锚点 + 低相干自动重采，冲击直尺级直线度",
+        preset_high_dram_t: "高精度模式（40 × 0.8s）· DRAM 默认",
+        preset_high_dram_d: "约 50 秒 · 零系统抖动，极速高精度",
+        preset_fast_dram_t: "极速模式（25 × 0.6s）· DRAM",
+        preset_fast_dram_d: "约 26 秒 · 极速零抖动标定",
         btn_start: "开始免刻录标定",
         btn_running: "标定中...",
-        sec_result: "3. 标定结果（DiscImageStudio 3 参数预设）",
+        sec_result: "3. 标定结果（DiscImageStudio 预设）",
+        sec_result_3p: "3. 标定结果（DiscImageStudio 3 参数预设）",
+        sec_result_5p: "3. 标定结果（DiscImageStudio 5 参数预设）",
         k_rms: "相位残差 RMS",
         k_inliers: "有效点 / 已忽略",
         btn_download: "导出为 JSON 文件",
@@ -438,11 +512,17 @@
         scanning_hint: "正在无损读取空白盘几何信息，请勿弹出光驱...",
         done_hint: "标定完成！当前光盘仍保持 100% 空白可刻录。",
         no_drive: "请先选择或输入光驱盘符。",
+        no_disc_err: "未检测到光盘，请先放入空白 DVD-R 光盘并点击「读取信息」。",
         warnings_title: "标定告警提示："
       }
     };
 
     let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+    let customFirmware = false;
+    let hasDisc = false;
+    let selectedSampler = "legacy";
+    let selectedPreset = "high";
+    let selectedFitOrder = 3;
     let selectedAnchors = 40;
     let selectedWindow = 3.0;
     let lastPreset = null;
@@ -451,12 +531,49 @@
 
     const $ = (id) => document.getElementById(id);
 
+    function syncPresetLabels() {
+      const isDram = selectedSampler === "dram";
+      $("optUltra").dataset.window = isDram ? "1.2" : "3.0";
+      $("optHigh").dataset.window = isDram ? "0.8" : "3.0";
+      $("optFast").dataset.window = isDram ? "0.6" : "2.0";
+      $("optUltraTitle").textContent = isDram ? I18N[lang].preset_ultra_dram_t : I18N[lang].preset_ultra_t;
+      $("optUltraDesc").textContent = isDram ? I18N[lang].preset_ultra_dram_d : I18N[lang].preset_ultra_d;
+      $("optHighTitle").textContent = isDram ? I18N[lang].preset_high_dram_t : I18N[lang].preset_high_t;
+      $("optHighDesc").textContent = isDram ? I18N[lang].preset_high_dram_d : I18N[lang].preset_high_d;
+      $("optFastTitle").textContent = isDram ? I18N[lang].preset_fast_dram_t : I18N[lang].preset_fast_t;
+      $("optFastDesc").textContent = isDram ? I18N[lang].preset_fast_dram_d : I18N[lang].preset_fast_d;
+      const activePresetEl = selectedPreset === "ultra" ? $("optUltra") : (selectedPreset === "high" ? $("optHigh") : $("optFast"));
+      selectedAnchors = parseInt(activePresetEl.dataset.anchors, 10);
+      selectedWindow = parseFloat(activePresetEl.dataset.window);
+
+      const dramEl = $("samplerDram");
+      dramEl.style.opacity = customFirmware ? "1" : "0.45";
+      dramEl.style.cursor = customFirmware ? "pointer" : "not-allowed";
+      $("samplerDramDesc").textContent = customFirmware ? I18N[lang].sampler_dram_d : I18N[lang].sampler_dram_unavail;
+      $("samplerDram").classList.toggle("active", selectedSampler === "dram");
+      $("samplerLegacy").classList.toggle("active", selectedSampler === "legacy");
+      $("fitOrder5").classList.toggle("active", selectedFitOrder === 5);
+      $("fitOrder3").classList.toggle("active", selectedFitOrder === 3);
+      $("fitOrderBadge").textContent = selectedFitOrder === 5 ? I18N[lang].badge_5p : I18N[lang].badge_3p;
+      $("fitOrderBadge").className = "badge " + (selectedFitOrder === 5 ? "ok" : "");
+    }
+
+    function applyDefaultFitOrder() {
+      selectedFitOrder = 3;
+    }
+
     function applyLang() {
       document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
       document.querySelectorAll("[data-i18n]").forEach((el) => {
         const key = el.getAttribute("data-i18n");
         if (I18N[lang][key]) el.textContent = I18N[lang][key];
       });
+      if ($("vFirmware").dataset.state === "custom") {
+        $("vFirmware").textContent = I18N[lang].fw_custom;
+      } else if ($("vFirmware").dataset.state === "stock") {
+        $("vFirmware").textContent = I18N[lang].fw_stock;
+      }
+      syncPresetLabels();
     }
 
     $("langBtn").addEventListener("click", () => {
@@ -509,14 +626,31 @@
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || "Failed to read drive info");
         const info = data.info || {};
+        customFirmware = Boolean(data.custom_firmware);
         $("vDrive").textContent = info.drive || "—";
+        $("vFirmware").dataset.state = customFirmware ? "custom" : "stock";
+        $("vFirmware").textContent = customFirmware ? I18N[lang].fw_custom : I18N[lang].fw_stock;
+        $("vFirmware").style.color = customFirmware ? "var(--ok)" : "var(--text)";
         $("vProfile").textContent = info.profile || "—";
         $("vState").textContent = info.discstate || "—";
         $("vMid").textContent = info.media_id || "—";
+        // Auto-select DRAM mode when custom firmware is detected; otherwise fallback to legacy
+        selectedSampler = customFirmware ? "dram" : "legacy";
+        applyDefaultFitOrder();
+        syncPresetLabels();
         const badge = $("discBadge");
-        const isBlank = (info.discstate || "").toLowerCase().includes("blank");
-        badge.className = "badge " + (isBlank ? "ok" : "warn");
-        badge.textContent = isBlank ? I18N[lang].status_blank : I18N[lang].status_nonblank;
+        const profStr = (info.profile || "").toLowerCase();
+        const stateStr = (info.discstate || "").toLowerCase();
+        const isNoDisc = profStr.includes("0x0000") || stateStr.includes("no disc");
+        const isBlank = !isNoDisc && stateStr.includes("blank");
+        hasDisc = !isNoDisc;
+        if (isNoDisc) {
+          badge.className = "badge warn";
+          badge.textContent = I18N[lang].status_nodisc;
+        } else {
+          badge.className = "badge " + (isBlank ? "ok" : "warn");
+          badge.textContent = isBlank ? I18N[lang].status_blank : I18N[lang].status_nonblank;
+        }
       } catch (e) {
         $("infoErr").textContent = e.message;
         $("infoErr").classList.add("show");
@@ -527,12 +661,33 @@
 
     $("refreshBtn").addEventListener("click", refreshInfo);
 
-    document.querySelectorAll(".preset-opt").forEach((el) => {
+    $("samplerDram").addEventListener("click", () => {
+      if (!customFirmware) return;
+      selectedSampler = "dram";
+      applyDefaultFitOrder();
+      syncPresetLabels();
+    });
+
+    $("samplerLegacy").addEventListener("click", () => {
+      selectedSampler = "legacy";
+      applyDefaultFitOrder();
+      syncPresetLabels();
+    });
+
+    document.querySelectorAll("[data-preset]").forEach((el) => {
       el.addEventListener("click", () => {
-        document.querySelectorAll(".preset-opt").forEach((x) => x.classList.remove("active"));
+        document.querySelectorAll("[data-preset]").forEach((x) => x.classList.remove("active"));
         el.classList.add("active");
-        selectedAnchors = parseInt(el.dataset.anchors, 10);
-        selectedWindow = parseFloat(el.dataset.window);
+        selectedPreset = el.dataset.preset;
+        applyDefaultFitOrder();
+        syncPresetLabels();
+      });
+    });
+
+    document.querySelectorAll("[data-fit]").forEach((el) => {
+      el.addEventListener("click", () => {
+        selectedFitOrder = parseInt(el.dataset.fit, 10);
+        syncPresetLabels();
       });
     });
 
@@ -556,6 +711,11 @@
         $("calErr").classList.add("show");
         return;
       }
+      if (!hasDisc) {
+        $("calErr").textContent = I18N[lang].no_disc_err;
+        $("calErr").classList.add("show");
+        return;
+      }
       if (activeES) activeES.close();
 
       setBusy(true);
@@ -564,7 +724,8 @@
       $("progressFill").style.width = "3%";
       $("calStatusText").textContent = I18N[lang].scanning_hint;
 
-      const estTotalSec = selectedAnchors * (selectedWindow + 0.65);
+      const settleEst = selectedSampler === "dram" ? 0.60 : 0.65;
+      const estTotalSec = selectedAnchors * (selectedWindow + settleEst);
       const t0 = Date.now();
       clearInterval(timerHandle);
       timerHandle = setInterval(() => {
@@ -575,7 +736,7 @@
         $("progressStep").textContent = `${estPct.toFixed(0)}%`;
       }, 400);
 
-      const url = `/api/calibrate?drive=${encodeURIComponent(drive)}&anchors=${selectedAnchors}&window=${selectedWindow}`;
+      const url = `/api/calibrate?drive=${encodeURIComponent(drive)}&sampler=${encodeURIComponent(selectedSampler)}&fit_order=${selectedFitOrder}&anchors=${selectedAnchors}&window=${selectedWindow}`;
       const es = new EventSource(url);
       activeES = es;
 
@@ -601,7 +762,10 @@
         $("rInner").textContent = lastPreset.innerRadiusMm.toFixed(7);
         $("rOuter").textContent = lastPreset.outerRadiusMm.toFixed(7);
         $("rC1").textContent = lastPreset.pitchLinear.toExponential(5);
-        $("rC23").textContent = `${lastPreset.pitchQuadratic} / ${lastPreset.pitchCubic}`;
+        const fmtCoeff = (v) => (Math.abs(v) > 0 ? v.toExponential(5) : "0.0");
+        $("rC23").textContent = `${fmtCoeff(lastPreset.pitchQuadratic)} / ${fmtCoeff(lastPreset.pitchCubic)}`;
+        const outOrder = s.fit_order || selectedFitOrder;
+        $("secResultTitle").textContent = outOrder === 5 ? I18N[lang].sec_result_5p : I18N[lang].sec_result_3p;
         $("rSectors").textContent = String(lastPreset.totalSectors);
         $("rChBit").textContent = String(lastPreset.channelBitLengthNm);
         $("rRms").textContent = `${s.phase_rms_deg.toFixed(3)}°`;

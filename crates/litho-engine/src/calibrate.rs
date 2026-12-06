@@ -93,6 +93,20 @@ impl CalibrationConfig {
         }
     }
 
+    /// 定制固件片上 DRAM 高速录波空白盘默认配置（零 OS 抖动，40 × 0.80s ≈ 54s，覆盖 24.1..57.4 mm 头尾边界）。
+    pub fn blank_dvdr_dram_default() -> Self {
+        Self {
+            mode: CalibrationMode::BlankLpp,
+            anchor_count: 40,
+            lba_start: 0x001000,
+            lba_end: 0x224000,
+            speed_kbps: 2770,
+            settle_s: 0.55,
+            window_s: 0.80,
+            pipeline_delay_sectors: DEFAULT_LPP_DELAY_SECTORS,
+        }
+    }
+
     pub fn recorded_dvdr_default() -> Self {
         Self {
             mode: CalibrationMode::RecordedSector,
@@ -248,11 +262,8 @@ pub fn analyze_radius_window(
     let avg_rpm = if dur > 0.0 { 60.0 * total_revs / dur } else { 0.0 };
     let n_mid = (my + pipeline_delay_sectors) - (DVD_DATA_START_PSN as f64);
 
-    // 精确二阶阿基米德螺旋曲率积分反算中点物理相位
-    let mut cos_sum = 0.0;
-    let mut sin_sum = 0.0;
-    let mut w_sum = 0.0;
-    let mut ang_cnt = 0usize;
+    // 精确二阶阿基米德螺旋曲率积分反算中点物理相位（两阶段稳健圆均值，剔除异常 LPP 误检边沿）
+    let mut thetas = Vec::new();
     let two_pi = 2.0 * PI;
 
     match mode {
@@ -262,7 +273,7 @@ pub fn analyze_radius_window(
                 let curr = seg[i];
                 if curr.psn == prev.psn + 0x10 && prev.angle_frac >= 0.0 && curr.angle_frac >= 0.0 {
                     let df = (curr.angle_frac - prev.angle_frac).rem_euclid(1.0);
-                    // 仅采信快速轮询边沿（<= 54°），剔除偶发 OS 调度卡顿造成的宽步长抖动，且保持稳健等权
+                    // 仅采信快速轮询边沿（<= 54°），剔除偶发 OS 调度卡顿造成的宽步长抖动
                     if df > 0.15 {
                         continue;
                     }
@@ -270,11 +281,7 @@ pub fn analyze_radius_window(
                     let dn = (curr.psn as f64) - my;
                     let dphi = (2.0 / NOMINAL_K_DVDR)
                         * ((slope_s * slope_s + NOMINAL_K_DVDR * dn).sqrt() - slope_s);
-                    let theta_ref = ang_edge - two_pi * dphi;
-                    cos_sum += theta_ref.cos();
-                    sin_sum += theta_ref.sin();
-                    w_sum += 1.0;
-                    ang_cnt += 1;
+                    thetas.push(ang_edge - two_pi * dphi);
                 }
             }
         }
@@ -286,19 +293,42 @@ pub fn analyze_radius_window(
                 let dn = (s.psn as f64) - my;
                 let dphi = (2.0 / NOMINAL_K_DVDR)
                     * ((slope_s * slope_s + NOMINAL_K_DVDR * dn).sqrt() - slope_s);
-                let theta_ref = two_pi * (s.angle_frac - dphi);
-                cos_sum += theta_ref.cos();
-                sin_sum += theta_ref.sin();
-                w_sum += 1.0;
-                ang_cnt += 1;
+                thetas.push(two_pi * (s.angle_frac - dphi));
             }
         }
     }
 
-    let (theta_deg, coherence_r) = if ang_cnt >= 8 && w_sum > 0.0 {
-        let th = sin_sum.atan2(cos_sum).to_degrees().rem_euclid(360.0);
-        let r = cos_sum.hypot(sin_sum) / w_sum;
-        (th, r)
+    let (theta_deg, coherence_r) = if thetas.len() >= 8 {
+        let mut cs = 0.0;
+        let mut ss = 0.0;
+        for &th in &thetas {
+            cs += th.cos();
+            ss += th.sin();
+        }
+        let n0 = thetas.len() as f64;
+        let mean0 = ss.atan2(cs);
+        let r0 = cs.hypot(ss) / n0;
+
+        // 第二阶段：剔除偏离初值超过 10° 的孤立坏边沿（如单个 LPP 误检或抖动），重新聚合精确圆均值
+        let max_dev_rad = 10.0f64.to_radians();
+        let mut cs2 = 0.0;
+        let mut ss2 = 0.0;
+        let mut cnt2 = 0usize;
+        for &th in &thetas {
+            let diff = ((th - mean0 + PI).rem_euclid(two_pi) - PI).abs();
+            if diff <= max_dev_rad {
+                cs2 += th.cos();
+                ss2 += th.sin();
+                cnt2 += 1;
+            }
+        }
+        if cnt2 >= 8 && cnt2 * 2 >= thetas.len() {
+            let th = ss2.atan2(cs2).to_degrees().rem_euclid(360.0);
+            let r = cs2.hypot(ss2) / (cnt2 as f64);
+            (th, r)
+        } else {
+            (mean0.to_degrees().rem_euclid(360.0), r0)
+        }
     } else {
         (-1.0, 0.0)
     };
@@ -748,10 +778,41 @@ pub fn calibrate_disc<H: CalibrationHal>(
 
     let mut windows = Vec::with_capacity(lbas.len());
     let mut hal_warnings = Vec::new();
+    let mut consecutive_hal_errs = 0usize;
     for lba in lbas {
         match hal.sample_window(lba, cfg.settle_s, cfg.window_s) {
-            Ok(raw) => windows.push((lba, raw)),
+            Ok(mut raw) => {
+                consecutive_hal_errs = 0;
+                // 空白盘低相干点自动重采一次（R < 0.95 时多等 0.30s 重测，择优保留，消除偶发伺服未稳态噪声）
+                if cfg.mode == CalibrationMode::BlankLpp {
+                    let r1 = analyze_radius_window(lba, &raw, cfg.mode, cfg.pipeline_delay_sectors)
+                        .map(|m| m.coherence_r)
+                        .unwrap_or(0.0);
+                    if r1 < 0.95
+                        && let Ok(retry_raw) = hal.sample_window(lba, cfg.settle_s + 0.30, cfg.window_s)
+                    {
+                        let r2 = analyze_radius_window(
+                            lba,
+                            &retry_raw,
+                            cfg.mode,
+                            cfg.pipeline_delay_sectors,
+                        )
+                        .map(|m| m.coherence_r)
+                        .unwrap_or(0.0);
+                        if r2 > r1 {
+                            raw = retry_raw;
+                        }
+                    }
+                }
+                windows.push((lba, raw));
+            }
             Err(e) => {
+                consecutive_hal_errs += 1;
+                if consecutive_hal_errs >= 5 && windows.is_empty() {
+                    return Err(CalibrationError::InsufficientData(format!(
+                        "Drive failed to lock LPP/focus on first 5 anchors ({e})"
+                    )));
+                }
                 hal_warnings.push(CalibrationWarning {
                     lba: Some(lba),
                     kind: WarningKind::WindowDropped,

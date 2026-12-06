@@ -28,11 +28,28 @@ cargo build --release --bin litho-core
 .\target\release\litho-core.exe calibrate F --export-dis my_disc_preset.json
 ```
 
+### Optional: Flash MT1809 Custom Firmware (Pioneer DVR-220L / QSI DDW-243S only)
+
+To unlock high-speed DRAM waveform calibration, 2D laser power LUTs, and LabelFlash bitstream mode, make sure the **drive tray is empty** and flash custom firmware **v2.5** from `firmware/` (do not power off during flashing):
+
+```powershell
+# Option 1: Right-click and "Run as administrator", or run from an elevated terminal (defaults to F:)
+.\firmware\flash_custom_fw.bat F:
+
+# Option 2: Verify offline and flash via Python 3 from an elevated terminal
+python .\firmware\flash_mt1809_fw.py --verify-only
+python .\firmware\flash_mt1809_fw.py --drive F: --flash
+
+# Restore stock 120605 firmware at any time (Administrator required)
+.\firmware\restore_stock_fw.bat F:
+```
+
 ## Documentation
 
 | Document | Description |
 | :--- | :--- |
 | [Zero-Burn Calibration Guide](./docs/en/zero-burn-calibration.md) | Complete guide to blank-disc calibration, CLI options, DiscImageStudio preset export, and warnings. |
+| [MT1809 Custom Firmware & Flasher](./firmware/README.md) | Packaged v2.5 custom firmware, stock backup, SHA-256 checksums, and flashing/restore instructions. |
 | [HTML Web UI](./apps/web-ui/README.md) | Zero-dependency browser UI for drive info inspection, zero-burn calibration, and one-click JSON export. |
 | [Architecture Overview](./docs/en/architecture.md) | 4-layer workspace layout and how external applications integrate with `litho-core`. |
 

@@ -6,5 +6,6 @@ license.workspace = true
 
 [dependencies]
 litho-hal.workspace = true
+litho-transport.workspace = true
 serde.workspace = true
 thiserror.workspace = true

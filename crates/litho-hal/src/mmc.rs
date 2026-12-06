@@ -182,6 +182,17 @@ pub fn seek_lba<T: ScsiTransport + ?Sized>(transport: &mut T, lba: u32) -> Resul
     Ok(())
 }
 
+/// `SYNCHRONIZE CACHE (0x35)`：将光驱写缓冲落盘并停止当前写入流（分段写入 / Raw PSN 跳写前必须调用）。
+pub fn synchronize_cache<T: ScsiTransport + ?Sized>(
+    transport: &mut T,
+    immed: bool,
+) -> Result<()> {
+    let flags = if immed { 0x02 } else { 0x00 };
+    let cdb = [0x35, flags, 0, 0, 0, 0, 0, 0, 0, 0];
+    transport.no_data(&cdb, DEFAULT_MMC_TIMEOUT_S)?;
+    Ok(())
+}
+
 /// `START STOP UNIT (0x1B)`：控制主轴启停与托盘进出。
 ///
 /// - `start = true, load_eject = false` (`flags = 0x01`)：唤醒并旋转主轴电机

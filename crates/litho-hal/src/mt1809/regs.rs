@@ -121,3 +121,82 @@ pub const XDATA_DESC_B5_STEP_MAP: u16 = 0x81B2;
 pub const XDATA_MAX_SPEED_A: u16 = 0x8FC5;
 pub const XDATA_MAX_SPEED_B: u16 = 0x840F;
 pub const XDATA_MAX_SPEED_C: u16 = 0x8EE1;
+
+// --- 上游静态激光功率源变量（B15:0xE22F / B15:0xC7B4）---
+pub const XDATA_BASE_POWER_HI: u16 = 0x8100;
+pub const XDATA_BASE_POWER_LO: u16 = 0x8101;
+pub const XDATA_OPC_DELTA_HI: u16 = 0x809C;
+pub const XDATA_OPC_DELTA_LO: u16 = 0x809D;
+pub const XDATA_PEAK_COEFF: u16 = 0x8359;
+
+// --- Milestone 1 / 2 (v2.2 Fail-Loud Canary) 定制固件控制块（XDATA[0x8A60..0x8A73]，开机全 0）---
+// 静态 0-xref (0x8A35..0x8A80, 76 B) ∩ 真机 READ+OPC+WRITE 0-delta (0x8A2F..0x8B01, 211 B) 正中央。
+// 首尾配置 Guard Canary (0x8A60=0x5A, 0x8A73=0xA5)：一旦任意激活态钩子或 10ms TF2 巡检发现篡改，
+// 立刻 Fail-Loud 置位 WD_REASON = 0xE0、WD_TRIP_CNT++、WD_FLAGS |= 0x02！
+pub const XDATA_GUARD_HEAD: u16 = 0x8A60;
+pub const XDATA_WD_FLAGS: u16 = 0x8A61;
+pub const XDATA_WD_HEARTBEAT: u16 = 0x8A62;
+pub const XDATA_WD_REASON: u16 = 0x8A63;
+pub const XDATA_WD_TRIP_CNT: u16 = 0x8A64;
+pub const XDATA_M2_FLAGS: u16 = 0x8A65;
+pub const XDATA_PWR_SCALE_K: u16 = 0x8A66;
+pub const XDATA_MAN_BIAS_HI: u16 = 0x8A67;
+pub const XDATA_MAN_BIAS_LO: u16 = 0x8A68;
+pub const XDATA_MAN_PEAK_HI: u16 = 0x8A69;
+pub const XDATA_MAN_PEAK_LO: u16 = 0x8A6A;
+pub const XDATA_LUT_DRAM_HI: u16 = 0x8A6B;
+pub const XDATA_LUT_DRAM_MID: u16 = 0x8A6C;
+pub const XDATA_LUT_DRAM_LO: u16 = 0x8A6D;
+pub const XDATA_LUT_PSN_HI: u16 = 0x8A6E;
+pub const XDATA_LUT_PSN_MID: u16 = 0x8A6F;
+pub const XDATA_LUT_ROWS: u16 = 0x8A70;
+pub const XDATA_RAW_DIV_0: u16 = 0x8A71;
+pub const XDATA_RAW_DIV_1: u16 = 0x8A72;
+pub const XDATA_GUARD_TAIL: u16 = 0x8A73;
+
+/// Fail-Loud Guard Canary 哨兵值与故障码。
+pub const CANARY_HEAD_VAL: u8 = 0x5A;
+pub const CANARY_TAIL_VAL: u8 = 0xA5;
+pub const WD_REASON_CANARY_CORRUPT: u8 = 0xE0;
+
+/// 黄金安全外部 DRAM 区间起止地址（`0x14_8000..0x14_C000`，共 16 KB = 1024 条 16 B 录波样本）。
+///
+/// 位于 `0x147000..0x14CFFF`（24 KB 全片 0 引用 + 4 MB 流式写盘 0 变动孤岛）正中央，
+/// 上下各死守 4 KB 保护带（下保护带 `0x147000..0x147FFF` 避开冷路径系统表与 `0x000000..0x13FFFF` Ring Buffer，
+/// 上保护带 `0x14C000..0x14CFFF` 严防踩入 `0x14D000+` 固件日志区）。
+pub const DRAM_GOLD_SAFE_START: u32 = 0x14_8000;
+/// 黄金安全外部 DRAM 区间独占上界（严禁默认录波越过此地址）。
+pub const DRAM_GOLD_SAFE_END: u32 = 0x14_C000;
+
+/// 写盘期间常驻 2D LUT 的静/动双实证安全外部 DRAM 基址（`0x148000..0x14BFFF`，16 KB）。
+pub const DEFAULT_SAFE_LUT_DRAM_BASE: u32 = DRAM_GOLD_SAFE_START;
+
+/// 真机实测 256/256 字节干净的外部 DRAM 尾部页（仅限空闲/短段测试，大流量写盘会被 Ring Buffer 冲刷）。
+pub const DRAM_SAFE_CANARY_PAGE: u32 = 0x0E_FF00;
+
+/// `XDATA_WD_FLAGS (0x8A61)` 位定义。
+pub const WD_FLAG_ENABLE: u8 = 0x01;
+pub const WD_FLAG_TRIPPED: u8 = 0x02;
+pub const WD_FLAG_CHECK_FOCUS: u8 = 0x04;
+pub const WD_FLAG_CHECK_SPINDLE: u8 = 0x08;
+pub const WD_FLAG_CHECK_HEARTBEAT: u8 = 0x10;
+
+/// `XDATA_M2_FLAGS (0x8A65)` 位定义。
+pub const M2_FLAG_PWR_MODE_MASK: u8 = 0x03;
+pub const M2_FLAG_PWR_SCALE: u8 = 0x01;
+pub const M2_FLAG_PWR_ABSOLUTE: u8 = 0x02;
+pub const M2_FLAG_WRITE_F1_PASSTHROUGH: u8 = 0x04;
+pub const M2_FLAG_2D_LUT_ENABLE: u8 = 0x08;
+pub const M2_FLAG_RAW_BITSTREAM_ENABLE: u8 = 0x10;
+/// v2.5：禁用低功率欠曝光重试 / 写中停光重同步保护（`B16:0x97F3` & `B22:0xA958` 屏蔽 `0x80C4.bit6` 并跳过 ROPC 漂移）。
+pub const M2_FLAG_NO_LOW_PWR_RETRY: u8 = 0x20;
+/// v2.5：将 LabelFlash WCK 后分频 `MMIO[0x486E][2:0]` 强制拉至 `/1`（`0x00`）并切高速 VCO（`0x502F=0x00`），对齐 DVD 数据通道速率。
+pub const M2_FLAG_RAW_DVD_CLK: u8 = 0x40;
+
+/// 默认安全外部 DRAM 录波基址（黄金安全区 `0x14_8000..0x14_C000`，单次最多 1024 条 16 B 样本）。
+///
+/// 注意：旧版 `0x08_0000` 已被真机证实读盘循迹期间会被 Ring Buffer 预读冲刷，切勿用于循迹/写盘录波。
+pub const DEFAULT_SAFE_DRAM_BASE: u32 = DRAM_GOLD_SAFE_START;
+
+/// 2D 动态功率查找表每行字节数（对应 `MMIO[0x51E0][5:0]` 64 步硬件主轴角度编码器）。
+pub const POWER_LUT_ANGLES_PER_ROW: usize = 64;
