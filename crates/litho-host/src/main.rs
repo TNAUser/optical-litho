@@ -9,7 +9,7 @@ use std::fs;
 use std::process::ExitCode;
 
 use litho_engine::{
-    calibrate_disc, export_to_discimage, CalibrationConfig, CalibrationMode,
+    calibrate_disc_with_model, PhaseModel, export_to_discimage, CalibrationConfig, CalibrationMode,
     DramCalibrationSampler, PitchFitOrder, DIS_DEFAULT_CHANNEL_BIT_NM, DVD_DEFAULT_TOTAL_SECTORS,
 };
 use litho_hal::{Mt1809Drive, OpticalScanHal, SampleMode};
@@ -29,6 +29,7 @@ fn print_usage() {
     eprintln!("  --sampler auto|dram|legacy Sampling backend (default: auto; dram requires custom firmware)");
     eprintln!("  --anchors N                Number of radial anchors (default: 40 blank / 25 recorded)");
     eprintln!("  --window S                 Sampling duration per anchor in seconds (default: 0.8 dram / 3.0 legacy blank)");
+    eprintln!("  --model constant|linear     Intermediate phase fit (default: constant)");
     eprintln!("  --settle S                 Spindle settle delay after seek in seconds (default: 0.55 blank / 0.40 recorded)");
     eprintln!("  --speed KBPS               Target drive read speed in KB/s (default: 2770 = 2x DVD)");
     eprintln!("  --lba-start HEX            Start LBA for calibration range (default: 0x004000)");
@@ -103,6 +104,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     let mut mode = CalibrationMode::BlankLpp;
     let mut sampler = SamplerChoice::Auto;
     let mut anchors: Option<usize> = None;
+    let mut linear = false;
     let mut window_s: Option<f64> = None;
     let mut settle_s: Option<f64> = None;
     let mut speed_kbps: Option<u16> = None;
@@ -157,6 +159,14 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
                         .parse::<f64>()
                         .map_err(|e| format!("invalid --window: {e}"))?,
                 );
+            }
+            "--model" => {
+                i += 1;
+                linear = match args.get(i).map(String::as_str) {
+                    Some("linear") => true,
+                    Some("constant") => false,
+                    _ => return Err("--model requires constant or linear".into()),
+                };
             }
             "--settle" => {
                 i += 1;
@@ -289,11 +299,17 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         cfg.lba_end,
     );
 
+    let phase_model = if linear {
+        println!("Linear phase refinement after constant-pitch initialization ({total_sectors} sectors)");
+        PhaseModel::Linear { total_sectors }
+    } else {
+        PhaseModel::Constant
+    };
     let report = if use_dram {
         let mut dram_hal = DramCalibrationSampler::new(&mut drv);
-        calibrate_disc(&mut dram_hal, &cfg).map_err(|e| e.to_string())?
+        calibrate_disc_with_model(&mut dram_hal, &cfg, phase_model).map_err(|e| e.to_string())?
     } else {
-        calibrate_disc(&mut drv, &cfg).map_err(|e| e.to_string())?
+        calibrate_disc_with_model(&mut drv, &cfg, phase_model).map_err(|e| e.to_string())?
     };
 
     for m in &report.measurements {
@@ -315,6 +331,9 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     }
 
     println!("\n=== litho-core Calibration Result ===");
+    if linear {
+        println!("  S0 and K describe the constant bootstrap. Residuals and RMS use linear pitch.");
+    }
     println!(
         "  S0      = {:.8} sec/rev  (est. r0    = {:.6} mm)",
         report.model.s0,

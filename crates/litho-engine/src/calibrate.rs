@@ -149,8 +149,26 @@ pub struct RadiusMeasurement {
     pub is_outlier: bool,
 }
 
+/// Intermediate phase selection, independent of the export polynomial order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhaseModel {
+    #[default]
+    Constant,
+    Linear { total_sectors: u32 },
+}
+
+impl PhaseModel {
+    fn is_constant(&self) -> bool {
+        matches!(self, Self::Constant)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationReport {
+    /// S0 and K describe the bootstrap. This selects the fit used for phase residuals.
+    #[serde(default, skip_serializing_if = "PhaseModel::is_constant")]
+    pub phase_model: PhaseModel,
     pub media_id: String,
     pub mode: CalibrationMode,
     pub model: SpiralModel,
@@ -634,12 +652,66 @@ pub fn fit_phase_locked(
     Ok((model, indexed_res))
 }
 
+/// Fit the current anchors, then unwrap every coherent measurement against that
+/// prediction. Refitting is only needed when membership or turn numbers change.
+pub fn refine_linear_phase(
+    model: &mut SpiralModel,
+    measurements: &[RadiusMeasurement],
+    total_sectors: u32,
+) -> Result<Vec<Option<f64>>> {
+    use crate::{LinearSpiral, RenderGeometry};
+    let mut candidate = model.clone();
+    for _ in 0..5 {
+        let fit = LinearSpiral::fit(&candidate, total_sectors).ok_or_else(||
+            CalibrationError::InsufficientData("invalid linear anchors or capacity".into()))?;
+        let mut next = Vec::new();
+        let mut residuals = vec![None; measurements.len()];
+        for (m, residual) in measurements.iter().zip(&mut residuals) {
+            if !(m.coherence_r >= MIN_COHERENCE_R && m.theta_deg >= 0.0 && m.theta_deg.is_finite()) {
+                continue;
+            }
+            if !(0.0..=f64::from(total_sectors)).contains(&m.n_mid) {
+                return Err(CalibrationError::InsufficientData("anchor outside medium".into()));
+            }
+            let pred = fit.position(m.n_mid).1 / (2.0 * PI);
+            let frac = m.theta_deg / 360.0;
+            let phi_rev = frac + (pred - frac).round();
+            let error = (phi_rev - pred) * 360.0;
+            *residual = Some(error);
+            if error.abs() <= OUTLIER_REJECT_DEG {
+                next.push(PhaseAnchor { n: m.n_mid, phi_rev });
+            }
+        }
+        next.sort_by(|a, b| a.n.total_cmp(&b.n));
+        let stable = next.len() == candidate.phase_anchors.len()
+            && next.iter().zip(&candidate.phase_anchors).all(|(a, b)| {
+                a.n == b.n && (a.phi_rev - b.phi_rev).abs() < 1e-8
+            });
+        if stable {
+            model.phase_anchors = next;
+            return Ok(residuals);
+        }
+        candidate.phase_anchors = next;
+    }
+    Err(CalibrationError::InsufficientData("linear phase selection did not converge".into()))
+}
+
 /// 纯离线标定入口（输入已采集的多锚点窗口数据，完全不依赖硬件，便于单元测试与回放）。
 pub fn calibrate_from_windows(
     media_id: &str,
     windows: &[(u32, Vec<TrackingSample>)],
     mode: CalibrationMode,
     pipeline_delay_sectors: f64,
+) -> Result<CalibrationReport> {
+    calibrate_from_windows_with_model(media_id, windows, mode, pipeline_delay_sectors, PhaseModel::Constant)
+}
+
+pub fn calibrate_from_windows_with_model(
+    media_id: &str,
+    windows: &[(u32, Vec<TrackingSample>)],
+    mode: CalibrationMode,
+    pipeline_delay_sectors: f64,
+    phase_model: PhaseModel,
 ) -> Result<CalibrationReport> {
     let mut warnings = Vec::new();
     let mut measurements = Vec::with_capacity(windows.len());
@@ -693,7 +765,13 @@ pub fn calibrate_from_windows(
         if coarse_input.len() >= 2 { &coarse_input } else { &measurements },
         media_id,
     )?;
-    let (model, indexed_res) = fit_phase_locked(&measurements, &coarse, media_id)?;
+    let (mut model, initial) = fit_phase_locked(&measurements, &coarse, media_id)?;
+    let indexed_res = match phase_model {
+        PhaseModel::Constant => initial,
+        PhaseModel::Linear { total_sectors } => {
+            refine_linear_phase(&mut model, &measurements, total_sectors)?
+        }
+    };
 
     let mut annotated = Vec::with_capacity(measurements.len());
     let mut sq_sum = 0.0;
@@ -755,6 +833,7 @@ pub fn calibrate_from_windows(
     }
 
     Ok(CalibrationReport {
+        phase_model,
         media_id: media_id.to_string(),
         mode,
         model,
@@ -772,6 +851,19 @@ pub fn calibrate_disc<H: CalibrationHal>(
     hal: &mut H,
     cfg: &CalibrationConfig,
 ) -> Result<CalibrationReport> {
+    calibrate_disc_with_model(hal, cfg, PhaseModel::Constant)
+}
+
+pub fn calibrate_disc_with_model<H: CalibrationHal>(
+    hal: &mut H,
+    cfg: &CalibrationConfig,
+    phase_model: PhaseModel,
+) -> Result<CalibrationReport> {
+    if let PhaseModel::Linear { total_sectors } = phase_model
+        && cfg.lba_end >= total_sectors
+    {
+        return Err(CalibrationError::InsufficientData("linear fit exceeds disc capacity".into()));
+    }
     let media_id = hal.media_id()?;
     hal.set_speed_kbps(cfg.speed_kbps, cfg.speed_kbps)?;
     let lbas = generate_anchor_lbas(cfg.anchor_count, cfg.lba_start, cfg.lba_end);
@@ -821,7 +913,9 @@ pub fn calibrate_disc<H: CalibrationHal>(
             }
         }
     }
-    let mut report = calibrate_from_windows(&media_id, &windows, cfg.mode, cfg.pipeline_delay_sectors)?;
+    let mut report = calibrate_from_windows_with_model(
+        &media_id, &windows, cfg.mode, cfg.pipeline_delay_sectors, phase_model,
+    )?;
     if !hal_warnings.is_empty() {
         report.rejected_count += hal_warnings.len();
         hal_warnings.extend(report.warnings);

@@ -15,6 +15,7 @@ dependencies = [
  "litho-hal",
  "litho-transport",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
