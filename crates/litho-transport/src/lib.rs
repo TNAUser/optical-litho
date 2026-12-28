@@ -81,6 +81,19 @@ mod tests {
     }
 
     #[test]
+    fn asus_a814_xdata_uses_verified_ten_byte_commands() {
+        let mock = MockScsiTransport::from_queue([Ok(vec![0, 0, 0, 0x10]), Ok(vec![])]);
+        let mut proto = Mt1809Protocol::with_profile(mock, DebugCdbProfile::ASUS_A814);
+
+        assert_eq!(proto.read_mem8(0x40d0).unwrap(), 0x10);
+        proto.write_mem8(0x482e, 3).unwrap();
+        let history = proto.transport().history();
+        assert_eq!(history[0].cdb, [0xf1, 0x02, 0, 0, 0x40, 0xd0, 1, 0, 0, 0]);
+        assert_eq!(history[0].expected_read_len, 4);
+        assert_eq!(history[1].cdb, [0xf1, 0x01, 0, 0, 0x48, 0x2e, 0, 0, 0, 3]);
+    }
+
+    #[test]
     fn custom_cdb_profile_blocks_f3_0f_safety_guard() {
         let dangerous = DebugCdbProfile {
             read_opcode: 0xF3,

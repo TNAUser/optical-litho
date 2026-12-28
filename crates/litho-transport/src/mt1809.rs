@@ -407,6 +407,8 @@ impl LutConfigAck {
 /// 通过替换该映射，可在不改动上层驱动的前提下快速兼容同系但 Opcode/CDB 布局略有不同的光驱固件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DebugCdbProfile {
+    /// Whether XDATA commands use a 10-byte rather than a 12-byte CDB.
+    pub short_xdata_cdb: bool,
     /// 读内存主 Opcode（MT1809 为 `0xF1`）。
     pub read_opcode: u8,
     /// 读内存子命令（MT1809 为 `0x02`）。
@@ -428,6 +430,7 @@ pub struct DebugCdbProfile {
 impl DebugCdbProfile {
     /// Pioneer DVR-220L / QSI DDW-243S (MT1809) 实机验证通过的标准 CDB 映射。
     pub const MT1809: Self = Self {
+        short_xdata_cdb: false,
         read_opcode: 0xF1,
         read_subcmd: 0x02,
         read_response_len: 4,
@@ -437,6 +440,16 @@ impl DebugCdbProfile {
         write_value_cdb_offset: 9,
         read_scsi_return_flag: 0x01,
     };
+
+    /// ASUS SDRW-08D2S-U A814, verified with USB ID 0e8d:1887.
+    pub const ASUS_A814: Self = Self {
+        short_xdata_cdb: true,
+        ..Self::MT1809
+    };
+
+    fn xdata_cdb_len(&self) -> usize {
+        if self.short_xdata_cdb { 10 } else { 12 }
+    }
 
     /// 构造 12 字节单字节内存读取 CDB。
     pub fn build_read_cdb(&self, addr: u16) -> [u8; 12] {
@@ -1123,10 +1136,11 @@ impl<T: ScsiTransport> Mt1809Protocol<T> {
 impl<T: ScsiTransport> DebugMemoryBus for Mt1809Protocol<T> {
     fn read_mem8(&mut self, addr: u16) -> Result<u8> {
         let cdb = self.profile.build_read_cdb(addr);
-        ensure_safe_vendor_cdb(&cdb)?;
+        let cdb = &cdb[..self.profile.xdata_cdb_len()];
+        ensure_safe_vendor_cdb(cdb)?;
         let data = self
             .transport
-            .data_in(&cdb, self.profile.read_response_len, self.timeout_s)?;
+            .data_in(cdb, self.profile.read_response_len, self.timeout_s)?;
         data.get(self.profile.read_value_offset)
             .copied()
             .ok_or_else(|| {
@@ -1140,7 +1154,8 @@ impl<T: ScsiTransport> DebugMemoryBus for Mt1809Protocol<T> {
 
     fn write_mem8(&mut self, addr: u16, val: u8) -> Result<()> {
         let cdb = self.profile.build_write_cdb(addr, val);
-        ensure_safe_vendor_cdb(&cdb)?;
-        self.transport.no_data(&cdb, self.timeout_s)
+        let cdb = &cdb[..self.profile.xdata_cdb_len()];
+        ensure_safe_vendor_cdb(cdb)?;
+        self.transport.no_data(cdb, self.timeout_s)
     }
 }
