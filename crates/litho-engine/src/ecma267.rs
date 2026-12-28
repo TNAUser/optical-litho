@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use crate::spiral::{SpiralModel, DVD_DATA_START_PSN};
+use crate::{RenderGeometry, DVD_DATA_START_PSN};
 
 pub const BRIGHT_EFM_BYTE: u8 = 0x00; // 低占空比亮区
 pub const DARK_EFM_BYTE: u8 = 0x9B;   // 高占空比暗区
@@ -74,8 +74,10 @@ impl PolarPattern for DiscImageCalibrationReticle {
 }
 
 /// 实时渲染单个 16 扇区（32 KB）DVD-R ECC 块（128 字节子扇区精度，零堆分配拷贝）。
+/// Pass a prepared [crate::LinearSpiral] for variable pitch, or a [crate::SpiralModel]
+/// for constant pitch. The entire block must lie within the fitted medium.
 pub fn render_ecc_block<P: PolarPattern>(
-    model: &SpiralModel,
+    model: &impl RenderGeometry,
     pattern: &P,
     lba_start: u32,
     tables: &Ecma267Tables,
@@ -87,16 +89,12 @@ pub fn render_ecc_block<P: PolarPattern>(
     let d_sec = &tables.dark[seed];
 
     let n0 = lba_start as f64;
-    let r0 = model.radius_mm(n0);
-    let r16 = model.radius_mm(n0 + 16.0);
+    let (r0, th0) = model.position(n0);
+    let (r16, th16) = model.position(n0 + 16.0);
     let total_slices = (16 * SLICES_PER_SECTOR) as f64;
     let dr_per_slice = (r16 - r0) / total_slices;
-
-    let phi0 = model.revolutions_analytic(n0);
-    let phi16 = model.revolutions_analytic(n0 + 16.0);
     let two_pi = 2.0 * PI;
-    let dth_per_slice = (two_pi * (phi16 - phi0)) / total_slices;
-    let th0 = two_pi * phi0 + model.theta0_rad;
+    let dth_per_slice = (th16 - th0) / total_slices;
 
     let mut idx = 0usize;
     for sec in 0..16 {

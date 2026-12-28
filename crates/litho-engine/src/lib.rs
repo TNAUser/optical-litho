@@ -11,6 +11,8 @@ pub mod discimage;
 pub mod dram_sampler;
 pub mod ecma267;
 pub mod spiral;
+mod native;
+pub use native::{LinearSpiral, RenderGeometry};
 
 pub use calibrate::{
     analyze_radius_window, calibrate_disc, calibrate_from_windows, fit_phase_locked,

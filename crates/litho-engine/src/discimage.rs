@@ -40,6 +40,23 @@ pub fn eval_discimage_phi(
     sector_len_mm: f64,
     steps: usize,
 ) -> Option<Vec<f64>> {
+    eval_geometry(ns, r0, r1, c1, c2, c3, total_sectors, sector_len_mm, steps, |_, phi| phi)
+}
+
+// Share the radius inversion with the native renderer without allocating radii during fitting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_geometry<T>(
+    ns: &[f64],
+    r0: f64,
+    r1: f64,
+    c1: f64,
+    c2: f64,
+    c3: f64,
+    total_sectors: u32,
+    sector_len_mm: f64,
+    steps: usize,
+    project: impl Fn(f64, f64) -> T,
+) -> Option<Vec<T>> {
     let dr = r1 - r0;
     if dr <= 1.0 || r0 <= 5.0 || steps < 10 {
         return None;
@@ -51,7 +68,10 @@ pub fn eval_discimage_phi(
         let k = 4.0 * PI * p0 / sector_len_mm;
         return Some(
             ns.iter()
-                .map(|&n| (2.0 / k) * ((s0 * s0 + k * n).sqrt() - s0))
+                .map(|&n| {
+                    let s = (s0 * s0 + k * n).sqrt();
+                    project(s * sector_len_mm / (2.0 * PI), (2.0 / k) * (s - s0))
+                })
                 .collect(),
         );
     }
@@ -91,12 +111,12 @@ pub fn eval_discimage_phi(
     let mut out = Vec::with_capacity(ns.len());
     for &n in ns {
         if n <= n_tab[0] {
-            out.push(phi_tab[0]);
+            out.push(project(r0, phi_tab[0]));
             continue;
         }
         if n >= n_tab[steps] {
             let slope = (phi_tab[steps] - phi_tab[steps - 1]) / (n_tab[steps] - n_tab[steps - 1]);
-            out.push(phi_tab[steps] + slope * (n - n_tab[steps]));
+            out.push(project(r1, phi_tab[steps] + slope * (n - n_tab[steps])));
             continue;
         }
         let mut lo = 0usize;
@@ -132,7 +152,7 @@ pub fn eval_discimage_phi(
         let fm = 1.0 + c1 * xm + c2 * xm * xm + c3 * xm * xm * xm;
         let fx = 1.0 + c1 * x + c2 * x * x + c3 * x * x * x;
         let dp = (h * dr / 6.0) * (1.0 / f0 + 4.0 / fm + 1.0 / fx);
-        out.push((ip_tab[lo] + dp) / p0);
+        out.push(project(r0 + x * dr, (ip_tab[lo] + dp) / p0));
     }
     Some(out)
 }
