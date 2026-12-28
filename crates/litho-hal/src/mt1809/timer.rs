@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use litho_transport::DebugMemoryBus;
+use litho_transport::{DebugMemoryBus, Mt1809Protocol, ScsiTransport};
 
 use crate::mt1809::regs::*;
 use crate::{HalError, Result, TrackingSample};
@@ -17,6 +17,8 @@ pub enum SampleMode {
     Full24BitLpp,
     /// Blank DVD-R sampling with independently timed USB register reads.
     UsbBlankLpp,
+    /// Blank DVD-R sampling with the A814 F1/E0 snapshot firmware.
+    UsbA814Snapshot,
 }
 
 /// 14-bit 硬件角度定时器 RAII 守护对象（`0x40D0`, `0x4825`, `0x4826`, `0x482E`）。
@@ -357,12 +359,86 @@ pub(crate) fn sample_window_usb<B: DebugMemoryBus + ?Sized>(
     Ok(samples)
 }
 
+const A814_SNAPSHOT_CDB: [u8; 10] = [0xF1, 0xE0, 0, 0, 0, 0, 0, 0, 12, 0];
+
+fn a814_tracking_sample(
+    reply: &[u8],
+    timestamp_s: f64,
+    ticks_per_rev: f64,
+) -> Result<Option<TrackingSample>> {
+    let [b'A', b'8', psn_hi, psn_mid, psn_lo, timer_hi, timer_lo, fg_hi, fg_lo, flags, 1, 0] =
+        *reply
+    else {
+        return Err(HalError::Drive("expected an A814 F1/E0 snapshot v1 reply".into()));
+    };
+    let psn = u32::from_be_bytes([0, psn_hi, psn_mid, psn_lo]);
+    let raw_timer = u16::from_be_bytes([timer_hi, timer_lo]);
+    let ticks = raw_timer & 0x3FFF;
+    let fg = u16::from_be_bytes([fg_hi, fg_lo]) & 0x7FFF;
+    // The timer is zero before the first index and saturates before the next index.
+    if flags != 0
+        || !is_valid_lpp_psn(psn)
+        || !is_valid_fg(fg)
+        || raw_timer & 0x4000 == 0
+        || ticks == 0
+        || ticks == 0x3FFF
+    {
+        return Ok(None);
+    }
+    Ok(Some(TrackingSample {
+        timestamp_s,
+        psn,
+        rpm: fg_period_to_rpm(fg),
+        angle_frac: (f64::from(ticks) / ticks_per_rev).rem_euclid(1.0),
+    }))
+}
+
+pub(crate) fn sample_window_a814<T: ScsiTransport>(
+    proto: &mut Mt1809Protocol<T>,
+    epoch: Instant,
+    fg: u16,
+    window: Duration,
+    max_samples: usize,
+) -> Result<Vec<TrackingSample>> {
+    let ticks_per_rev = SYNC_TIMER_HZ * 60.0 / fg_period_to_rpm(fg);
+    let deadline = Instant::now() + window;
+    let mut samples = Vec::new();
+    while Instant::now() < deadline && samples.len() < max_samples {
+        let start = epoch.elapsed().as_secs_f64();
+        let reply = proto.transport_mut().data_in(&A814_SNAPSHOT_CDB, 12, 15)?;
+        let end = epoch.elapsed().as_secs_f64();
+        // USB time is used only to count revolutions between hardware phase reads.
+        if let Some(sample) = a814_tracking_sample(&reply, (start + end) / 2.0, ticks_per_rev)? {
+            if end - start <= 0.0025 {
+                samples.push(sample);
+            }
+        }
+    }
+    Ok(samples)
+}
+
 #[cfg(test)]
 mod usb_tests {
     use super::*;
 
     fn read(value: u8, midpoint_s: f64) -> TimedByte {
         TimedByte { value, midpoint_s, duration_s: 0.001 }
+    }
+
+    #[test]
+    fn a814_snapshot_rejects_saturation_unlock_and_unstable_reads() {
+        let mut reply = [b'A', b'8', 3, 0x40, 0x50, 0x52, 0x34, 0x95, 0xAC, 0, 1, 0];
+        let sample = a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().unwrap();
+        assert_eq!(sample.psn, 0x034050);
+        assert!(sample.rpm > 1400.0 && sample.rpm < 1450.0);
+        reply[9] = 1;
+        assert!(a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().is_none());
+        reply[9] = 0;
+        reply[5..7].copy_from_slice(&0x7FFFu16.to_be_bytes());
+        assert!(a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().is_none());
+        reply[5..7].fill(0);
+        assert!(a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().is_none());
+        assert!(a814_tracking_sample(&reply[..11], 1.0, 22_000.0).is_err());
     }
 
     #[test]

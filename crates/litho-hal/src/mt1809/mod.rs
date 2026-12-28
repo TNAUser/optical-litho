@@ -777,7 +777,7 @@ impl<T: ScsiTransport> CalibrationHal for Mt1809Drive<T> {
     }
 
     fn set_speed_kbps(&mut self, read_kbps: u16, write_kbps: u16) -> Result<()> {
-        if self.sample_mode == SampleMode::UsbBlankLpp {
+        if matches!(self.sample_mode, SampleMode::UsbBlankLpp | SampleMode::UsbA814Snapshot) {
             return Ok(());
         }
         mmc::set_speed_kbps(self.proto.transport_mut(), read_kbps, write_kbps)
@@ -805,7 +805,8 @@ impl<T: ScsiTransport> CalibrationHal for Mt1809Drive<T> {
             // 拆分借用：先按需检查 FG/LPP，若无效则经 transport 唤醒
             let mut woke = false;
             let mut locked = None;
-            for attempt in 0..12 {
+            let lock_attempts = if self.sample_mode == SampleMode::UsbA814Snapshot { 40 } else { 12 };
+            for attempt in 0..lock_attempts {
                 let fg = timer::read_fg_period(&mut self.proto)?;
                 let (_, psn) = timer::read_lpp_psn_safe(&mut self.proto, epoch, 5)?;
                 if timer::is_valid_fg(fg) && timer::is_valid_lpp_psn(psn) {
@@ -819,7 +820,7 @@ impl<T: ScsiTransport> CalibrationHal for Mt1809Drive<T> {
                         thread::sleep(wake_delay);
                     }
                     mmc::seek_lba(self.proto.transport_mut(), lba)?;
-                } else if attempt < 11 && !wake_delay.is_zero() {
+                } else if attempt + 1 < lock_attempts && !wake_delay.is_zero() {
                     thread::sleep(wake_delay);
                 }
             }
@@ -846,10 +847,15 @@ impl<T: ScsiTransport> CalibrationHal for Mt1809Drive<T> {
         // RAII 自动开启 14-bit 定时器并在退出（含错误路径）时无条件恢复原寄存器
         // 空白盘与已刻盘逐扇区模式均统一使用 3 字节极速轮询 + 529.2 kHz 精确时间戳对齐 + fg0/fg1 首尾平均
         let mut guard = match mode {
-            SampleMode::UsbBlankLpp => AngleTimerGuard::acquire_idle(&mut self.proto)?,
+            SampleMode::UsbBlankLpp | SampleMode::UsbA814Snapshot => {
+                AngleTimerGuard::acquire_idle(&mut self.proto)?
+            }
             _ => AngleTimerGuard::acquire(&mut self.proto)?,
         };
         let samples = match mode {
+            SampleMode::UsbA814Snapshot => {
+                timer::sample_window_a814(guard.bus(), epoch, fg0, window, max_samples)?
+            }
             SampleMode::UsbBlankLpp => {
                 timer::sample_window_usb(guard.bus(), epoch, fg0, psn0, window, max_samples)?
             }

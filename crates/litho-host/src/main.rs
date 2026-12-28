@@ -39,7 +39,7 @@ fn print_usage() {
     eprintln!();
     eprintln!("Calibrate Options:");
     eprintln!("  --mode blank|recorded      Calibration mode (default: blank)");
-    eprintln!("  --sampler auto|dram|legacy Sampling backend (default: auto; dram requires custom firmware)");
+    eprintln!("  --sampler auto|dram|legacy|snapshot Sampling backend (default: auto; dram requires custom firmware)");
     eprintln!("  --anchors N                Number of radial anchors (default: 40 blank / 25 recorded)");
     eprintln!("  --window S                 Sampling duration per anchor in seconds (default: 0.8 dram / 3.0 legacy blank)");
     eprintln!("  --settle S                 Spindle settle delay after seek in seconds (default: 0.55 blank / 0.40 recorded)");
@@ -155,6 +155,7 @@ enum SamplerChoice {
     Auto,
     Dram,
     Legacy,
+    Snapshot,
 }
 
 fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
@@ -191,9 +192,10 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
                     "auto" => SamplerChoice::Auto,
                     "dram" => SamplerChoice::Dram,
                     "legacy" => SamplerChoice::Legacy,
+                    "snapshot" => SamplerChoice::Snapshot,
                     other => {
                         return Err(format!(
-                            "unknown sampler '{other}' (use auto|dram|legacy)"
+                            "unknown sampler '{other}' (use auto|dram|legacy|snapshot)"
                         ))
                     }
                 };
@@ -291,6 +293,10 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         );
     }
     let usb_blank = drv.sample_mode() == SampleMode::UsbBlankLpp;
+    let use_a814_snapshot = sampler == SamplerChoice::Snapshot;
+    if use_a814_snapshot && !usb_blank {
+        return Err("The snapshot sampler requires an ASUS A814 with F1/E0 firmware".into());
+    }
     if usb_blank {
         if mode != CalibrationMode::BlankLpp || info.profile_id != 0x0011 || !info.is_blank() {
             return Err("ASUS A814 calibration requires an unused sequential DVD-R in blank mode".into());
@@ -317,7 +323,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
             }
             true
         }
-        SamplerChoice::Legacy => false,
+        SamplerChoice::Legacy | SamplerChoice::Snapshot => false,
     };
 
     let mut cfg = match (mode, use_dram) {
@@ -344,13 +350,23 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         cfg.lba_end = end;
     }
 
-    if !usb_blank {
+    if use_a814_snapshot {
+        drv.set_sample_mode(SampleMode::UsbA814Snapshot);
+    } else if !usb_blank {
         match mode {
             CalibrationMode::BlankLpp => drv.set_sample_mode(SampleMode::BlankFast3Byte),
             CalibrationMode::RecordedSector => drv.set_sample_mode(SampleMode::Full24BitLpp),
         }
     }
-    let sampler_name = if usb_blank { "USB LPP" } else if use_dram { "DRAM" } else { "Legacy" };
+    let sampler_name = if use_a814_snapshot {
+        "ASUS F1/E0"
+    } else if usb_blank {
+        "USB LPP"
+    } else if use_dram {
+        "DRAM"
+    } else {
+        "Legacy"
+    };
 
     println!(
         "Calibrating {} {} | MID={} | Mode={:?} | Sampler={} | Anchors={} | Window={:.2}s | Settle={:.2}s | LBA=0x{:06X}..0x{:06X}",
