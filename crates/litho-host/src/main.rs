@@ -12,13 +12,13 @@ use litho_engine::{
     calibrate_disc, export_to_discimage, CalibrationConfig, CalibrationMode,
     DramCalibrationSampler, PitchFitOrder, DIS_DEFAULT_CHANNEL_BIT_NM, DVD_DEFAULT_TOTAL_SECTORS,
 };
-use litho_hal::{Mt1809Drive, SampleMode};
+use litho_hal::{Mt1809Drive, SampleMode, mmc};
 #[cfg(windows)]
 use litho_hal::OpticalScanHal;
 #[cfg(target_os = "linux")]
-use litho_hal::{InquiryInfo, mmc};
+use litho_hal::InquiryInfo;
 #[cfg(target_os = "linux")]
-use litho_transport::SgIoTransport;
+use litho_transport::{DebugCdbProfile, SgIoTransport};
 
 #[cfg(windows)]
 type PlatformTransport = litho_transport::SptiTransport;
@@ -49,7 +49,7 @@ fn print_usage() {
     eprintln!("  --out PATH                 Save full JSON calibration report to PATH");
     eprintln!("  --export-dis PATH          Export DiscImageStudio JSON preset to PATH");
     eprintln!("  --fit-order 2|3|5          DiscImageStudio pitch model order (default: 3)");
-    eprintln!("  --total-sectors N          Total disc sectors for preset export (default: 2295104)");
+    eprintln!("  --total-sectors N          Total disc sectors for preset export (default: detected on ASUS A814, otherwise 2295104)");
     eprintln!("  --channel-bit-nm F         Channel bit length in nm for preset export (default: 133.3)");
 }
 
@@ -130,20 +130,24 @@ fn open_calibration_drive(drive: &str) -> Result<Mt1809Drive<PlatformTransport>,
 fn open_calibration_drive(drive: &str) -> Result<Mt1809Drive<PlatformTransport>, String> {
     let mut transport = SgIoTransport::open(drive, true).map_err(|e| e.to_string())?;
     let identity = mmc::inquiry(&mut transport).map_err(|e| e.to_string())?;
-    verify_calibration_drive(&identity)?;
-    Ok(Mt1809Drive::new(transport))
+    let profile = linux_calibration_profile(&identity)?;
+    let mut drive = Mt1809Drive::with_cdb_profile(transport, profile);
+    if profile.short_xdata_cdb {
+        drive.set_sample_mode(SampleMode::UsbBlankLpp);
+    }
+    Ok(drive)
 }
 
 #[cfg(target_os = "linux")]
-fn verify_calibration_drive(identity: &InquiryInfo) -> Result<(), String> {
-    if identity.vendor == "PIONEER" && identity.product == "DVD-RW DVR-220L" {
-        return Ok(());
+fn linux_calibration_profile(identity: &InquiryInfo) -> Result<DebugCdbProfile, String> {
+    match (identity.vendor.as_str(), identity.product.as_str(), identity.revision.as_str()) {
+        ("PIONEER", "DVD-RW DVR-220L", _) => Ok(DebugCdbProfile::MT1809),
+        ("ASUS", "SDRW-08D2S-U", "A814") => Ok(DebugCdbProfile::ASUS_A814),
+        _ => Err(format!(
+            "{} {} (Rev {}) has no supported Linux calibration driver. Use 'info' to inspect the disc with standard MMC commands.",
+            identity.vendor, identity.product, identity.revision
+        )),
     }
-
-    Err(format!(
-        "{} {} (Rev {}) has no verified Linux calibration driver. The MT1809 sampler requires a Pioneer DVR-220L. Use 'info' to inspect the disc with standard MMC commands.",
-        identity.vendor, identity.product, identity.revision
-    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +169,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     let mut out_path: Option<String> = None;
     let mut export_dis_path: Option<String> = None;
     let mut fit_order: Option<PitchFitOrder> = None; // DRAM 高精度默认 5 参数，其余默认 3 参数
-    let mut total_sectors: u32 = DVD_DEFAULT_TOTAL_SECTORS;
+    let mut total_sectors: Option<u32> = None;
     let mut channel_bit_nm: f64 = DIS_DEFAULT_CHANNEL_BIT_NM;
 
     let mut i = 0;
@@ -262,9 +266,9 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
             }
             "--total-sectors" => {
                 i += 1;
-                total_sectors = parse_u32_auto(
+                total_sectors = Some(parse_u32_auto(
                     args.get(i).ok_or("--total-sectors requires a value")?,
-                )?;
+                )?);
             }
             "--channel-bit-nm" => {
                 i += 1;
@@ -286,7 +290,23 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
             "No disc detected in drive; please insert a DVD-R disc before calibrating".to_string(),
         );
     }
-    let has_custom_fw = drv.has_custom_firmware();
+    let usb_blank = drv.sample_mode() == SampleMode::UsbBlankLpp;
+    if usb_blank {
+        if mode != CalibrationMode::BlankLpp || info.profile_id != 0x0011 || !info.is_blank() {
+            return Err("ASUS A814 calibration requires an unused sequential DVD-R in blank mode".into());
+        }
+        if sampler == SamplerChoice::Dram || speed_kbps.is_some() {
+            return Err("ASUS A814 calibration uses USB sampling at the drive's existing speed".into());
+        }
+    }
+    let total_sectors = match total_sectors {
+        Some(sectors) => sectors,
+        None if usb_blank && export_dis_path.is_some() => {
+            mmc::read_blank_capacity(drv.protocol_mut().transport_mut()).map_err(|e| e.to_string())?
+        }
+        None => DVD_DEFAULT_TOTAL_SECTORS,
+    };
+    let has_custom_fw = !usb_blank && drv.has_custom_firmware();
     let use_dram = match sampler {
         SamplerChoice::Auto => has_custom_fw,
         SamplerChoice::Dram => {
@@ -324,10 +344,13 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         cfg.lba_end = end;
     }
 
-    match mode {
-        CalibrationMode::BlankLpp => drv.set_sample_mode(SampleMode::BlankFast3Byte),
-        CalibrationMode::RecordedSector => drv.set_sample_mode(SampleMode::Full24BitLpp),
+    if !usb_blank {
+        match mode {
+            CalibrationMode::BlankLpp => drv.set_sample_mode(SampleMode::BlankFast3Byte),
+            CalibrationMode::RecordedSector => drv.set_sample_mode(SampleMode::Full24BitLpp),
+        }
     }
+    let sampler_name = if usb_blank { "USB LPP" } else if use_dram { "DRAM" } else { "Legacy" };
 
     println!(
         "Calibrating {} {} | MID={} | Mode={:?} | Sampler={} | Anchors={} | Window={:.2}s | Settle={:.2}s | LBA=0x{:06X}..0x{:06X}",
@@ -335,7 +358,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         info.product,
         if info.media_id.is_empty() { "N/A" } else { &info.media_id },
         cfg.mode,
-        if use_dram { "DRAM" } else { "Legacy" },
+        sampler_name,
         cfg.anchor_count,
         cfg.window_s,
         cfg.settle_s,
@@ -480,7 +503,9 @@ mod tests {
             product: "DVD-RW DVR-220L".into(),
             revision: "1.00".into(),
         };
-        assert!(verify_calibration_drive(&asus).unwrap_err().contains("A814"));
-        assert!(verify_calibration_drive(&pioneer).is_ok());
+        assert!(linux_calibration_profile(&asus).unwrap().short_xdata_cdb);
+        assert!(!linux_calibration_profile(&pioneer).unwrap().short_xdata_cdb);
+        let unverified = InquiryInfo { revision: "A815".into(), ..asus };
+        assert!(linux_calibration_profile(&unverified).unwrap_err().contains("A815"));
     }
 }

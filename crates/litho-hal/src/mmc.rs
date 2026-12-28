@@ -91,10 +91,14 @@ pub fn get_current_profile<T: ScsiTransport + ?Sized>(transport: &mut T) -> Resu
     Ok(u16::from_be_bytes([data[6], data[7]]))
 }
 
+fn read_disc_information<T: ScsiTransport + ?Sized>(transport: &mut T) -> Result<Vec<u8>> {
+    let cdb = [0x51, 0, 0, 0, 0, 0, 0, 0, 32, 0];
+    Ok(transport.data_in(&cdb, 32, DEFAULT_MMC_TIMEOUT_S)?)
+}
+
 /// `READ DISC INFORMATION (0x51)`：读取 `disc_status` 字节（`data[2]`）。
 pub fn read_disc_status<T: ScsiTransport + ?Sized>(transport: &mut T) -> Result<u8> {
-    let cdb = [0x51, 0, 0, 0, 0, 0, 0, 0, 32, 0];
-    let data = transport.data_in(&cdb, 32, DEFAULT_MMC_TIMEOUT_S)?;
+    let data = read_disc_information(transport)?;
     if data.len() < 3 {
         return Err(HalError::Drive(format!(
             "short READ DISC INFORMATION response: {} bytes",
@@ -102,6 +106,27 @@ pub fn read_disc_status<T: ScsiTransport + ?Sized>(transport: &mut T) -> Result<
         )));
     }
     Ok(data[2])
+}
+
+/// Read the open track's free blocks on a blank sequential disc.
+pub fn read_blank_capacity<T: ScsiTransport + ?Sized>(transport: &mut T) -> Result<u32> {
+    let info = read_disc_information(transport)?;
+    if info.len() < 12 || info[2] & 3 != 0 {
+        return Err(HalError::Drive("expected blank disc information".into()));
+    }
+    let track = u16::from_be_bytes([info[11], info[6]]);
+    if track == 0 {
+        return Err(HalError::Drive("blank disc has no open track".into()));
+    }
+    let [hi, lo] = track.to_be_bytes();
+    let cdb = [0x52, 1, 0, 0, hi, lo, 0, 0, 40, 0];
+    let reply = transport.data_in(&cdb, 40, DEFAULT_MMC_TIMEOUT_S)?;
+    let free_blocks = reply
+        .get(16..20)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_be_bytes)
+        .filter(|&blocks| blocks > 0);
+    free_blocks.ok_or_else(|| HalError::Drive("blank track capacity unavailable".into()))
 }
 
 /// `READ DISC STRUCTURE (0xAD, Format 0x0E)`：提取 DVD-R/-RW 12 字节 Manufacturer ID（MID）。
@@ -229,4 +254,23 @@ pub fn get_drive_info<T: ScsiTransport + ?Sized>(transport: &mut T) -> Result<Dr
         disc_status,
         media_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use litho_transport::mock::MockScsiTransport;
+
+    #[test]
+    fn blank_capacity_uses_reported_track_and_free_blocks() {
+        let mut disc = vec![0; 32];
+        disc[6] = 2;
+        disc[11] = 1;
+        let mut track = vec![0; 40];
+        track[16..20].copy_from_slice(&2_297_888u32.to_be_bytes());
+        let mut transport = MockScsiTransport::from_queue([Ok(disc), Ok(track)]);
+
+        assert_eq!(read_blank_capacity(&mut transport).unwrap(), 2_297_888);
+        assert_eq!(transport.history()[1].cdb, [0x52, 1, 0, 0, 1, 2, 0, 0, 40, 0]);
+    }
 }

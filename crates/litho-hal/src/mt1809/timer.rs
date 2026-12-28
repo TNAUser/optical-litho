@@ -15,6 +15,8 @@ pub enum SampleMode {
     BlankFast3Byte,
     /// 已刻盘逐扇区模式（同样采用 3 字节极速轮询 `0x564D` + `0x4825:0x4826` + `529.2 kHz` 时间戳对齐与 `fg0/fg1` 首尾平均，遇跳变自动 24-bit 重同步）。
     Full24BitLpp,
+    /// Blank DVD-R sampling with independently timed USB register reads.
+    UsbBlankLpp,
 }
 
 /// 14-bit 硬件角度定时器 RAII 守护对象（`0x40D0`, `0x4825`, `0x4826`, `0x482E`）。
@@ -26,12 +28,24 @@ pub struct AngleTimerGuard<'a, B: DebugMemoryBus + ?Sized> {
     orig_40d0: u8,
     orig_4825: u8,
     orig_4826: u8,
+    restore_exact_mux: bool,
     active: bool,
 }
 
 impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
     /// 备份并使能 MT1809 14-bit 硬件角度定时器。
     pub fn acquire(bus: &'a mut B) -> Result<Self> {
+        Self::acquire_inner(bus, false)
+    }
+
+    pub fn acquire_idle(bus: &'a mut B) -> Result<Self> {
+        if bus.read_mem8(REG_SYNC_MODE)? != 0 || bus.read_mem8(REG_SYNC_CNT_HI)? & 0x40 != 0 {
+            return Err(HalError::Drive("angle timer is already active".into()));
+        }
+        Self::acquire_inner(bus, true)
+    }
+
+    fn acquire_inner(bus: &'a mut B, restore_exact_mux: bool) -> Result<Self> {
         let orig_40d0 = bus.read_mem8(REG_SYNC_MUX)?;
         let orig_4825 = bus.read_mem8(REG_SYNC_CNT_HI)?;
         let orig_4826 = bus.read_mem8(REG_SYNC_CNT_LO)?;
@@ -41,6 +55,7 @@ impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
             orig_40d0,
             orig_4825,
             orig_4826,
+            restore_exact_mux,
             active: true,
         };
 
@@ -65,11 +80,16 @@ impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
     }
 
     fn restore_inner(&mut self) -> Result<()> {
-        self.bus.write_mem8(REG_SYNC_MODE, 0x00)?;
-        self.bus.write_mem8(REG_SYNC_MUX, self.orig_40d0 & 0x9F)?;
-        self.bus.write_mem8(REG_SYNC_CNT_HI, self.orig_4825)?;
-        self.bus.write_mem8(REG_SYNC_CNT_LO, self.orig_4826)?;
-        Ok(())
+        let mux = if self.restore_exact_mux {
+            self.orig_40d0
+        } else {
+            self.orig_40d0 & 0x9F
+        };
+        let stop = self.bus.write_mem8(REG_SYNC_MODE, 0);
+        let restore_mux = self.bus.write_mem8(REG_SYNC_MUX, mux);
+        let restore_hi = self.bus.write_mem8(REG_SYNC_CNT_HI, self.orig_4825);
+        let restore_lo = self.bus.write_mem8(REG_SYNC_CNT_LO, self.orig_4826);
+        Ok(stop.and(restore_mux).and(restore_hi).and(restore_lo)?)
     }
 }
 
@@ -257,4 +277,100 @@ pub fn sample_window_full_24bit<B: DebugMemoryBus + ?Sized>(
 ) -> Result<Vec<TrackingSample>> {
     let (_, psn0) = read_lpp_psn_safe(bus, epoch, 5)?;
     sample_window_fast_3byte(bus, epoch, fg0, psn0, window, max_samples)
+}
+
+// The USB bridge services each XDATA read separately. At 529.2 kHz the
+// counter can advance several high bytes between commands.
+struct TimedByte {
+    value: u8,
+    midpoint_s: f64,
+    duration_s: f64,
+}
+
+fn read_timed(bus: &mut (impl DebugMemoryBus + ?Sized), epoch: Instant, addr: u16) -> Result<TimedByte> {
+    let before = epoch.elapsed().as_secs_f64();
+    let value = bus.read_mem8(addr)?;
+    let after = epoch.elapsed().as_secs_f64();
+    Ok(TimedByte { value, midpoint_s: (before + after) / 2.0, duration_s: after - before })
+}
+
+fn usb_timer_ticks(before: &TimedByte, low: &TimedByte, after: &TimedByte) -> Option<f64> {
+    let first = before.value & 0x3f;
+    let last = after.value & 0x3f;
+    // The timer stops at 0x3fff until the next index pulse.
+    if last < first || last == 0x3f || before.value & after.value & 0x40 == 0 {
+        return None;
+    }
+    let elapsed = after.midpoint_s - before.midpoint_s;
+    let delta = f64::from(last - first) * 256.0;
+    if elapsed <= 0.0 || (delta - elapsed * SYNC_TIMER_HZ).abs() > 730.0 {
+        return None;
+    }
+    let estimated = f64::from(first) * 256.0 + 127.5
+        + delta * (low.midpoint_s - before.midpoint_s) / elapsed;
+    let low = f64::from(low.value);
+    let ticks = low + ((estimated - low) / 256.0).round() * 256.0;
+    (0.0..16383.0).contains(&ticks).then_some(ticks)
+}
+
+pub(crate) fn sample_window_usb<B: DebugMemoryBus + ?Sized>(
+    bus: &mut B,
+    epoch: Instant,
+    fg: u16,
+    mut psn: u32,
+    window: Duration,
+    max_samples: usize,
+) -> Result<Vec<TrackingSample>> {
+    let rpm = fg_period_to_rpm(fg);
+    let ticks_per_rev = SYNC_TIMER_HZ * 60.0 / rpm;
+    let deadline = Instant::now() + window;
+    let mut last_psn_time = epoch.elapsed().as_secs_f64();
+    let mut samples = Vec::new();
+    while Instant::now() < deadline && samples.len() < max_samples {
+        let position = read_timed(bus, epoch, REG_LPP_PSN_LO)?;
+        let advance = position.value.wrapping_sub(psn as u8);
+        if advance > 0x60 || position.midpoint_s - last_psn_time > 0.050 {
+            (last_psn_time, psn) = read_lpp_psn_safe(bus, epoch, 5)?;
+            continue;
+        }
+        psn += u32::from(advance);
+        last_psn_time = position.midpoint_s;
+
+        let before = read_timed(bus, epoch, REG_SYNC_CNT_HI)?;
+        let low = read_timed(bus, epoch, REG_SYNC_CNT_LO)?;
+        let after = read_timed(bus, epoch, REG_SYNC_CNT_HI)?;
+        if [position.duration_s, before.duration_s, low.duration_s, after.duration_s]
+            .into_iter().any(|duration| duration > 0.0025) || !is_valid_lpp_psn(psn)
+        {
+            continue;
+        }
+        if let Some(ticks) = usb_timer_ticks(&before, &low, &after) {
+            let at_position = ticks - (low.midpoint_s - position.midpoint_s) * SYNC_TIMER_HZ;
+            samples.push(TrackingSample {
+                timestamp_s: position.midpoint_s,
+                psn,
+                rpm,
+                angle_frac: at_position.rem_euclid(ticks_per_rev) / ticks_per_rev,
+            });
+        }
+    }
+    Ok(samples)
+}
+
+#[cfg(test)]
+mod usb_tests {
+    use super::*;
+
+    fn read(value: u8, midpoint_s: f64) -> TimedByte {
+        TimedByte { value, midpoint_s, duration_s: 0.001 }
+    }
+
+    #[test]
+    fn usb_timer_spans_multiple_high_bytes_and_rejects_clip_or_reset() {
+        let before = read(0x50, 0.0);
+        let low = read(0x89, 0.001);
+        assert_eq!(usb_timer_ticks(&before, &low, &read(0x54, 0.002)), Some(0x1289 as f64));
+        assert_eq!(usb_timer_ticks(&before, &low, &read(0x7f, 0.002)), None);
+        assert_eq!(usb_timer_ticks(&read(0x7e, 0.0), &low, &read(0x41, 0.002)), None);
+    }
 }

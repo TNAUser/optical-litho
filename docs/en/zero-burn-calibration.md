@@ -57,6 +57,21 @@ validation on that model.
 ./target/release/litho-core calibrate /dev/sr0 --export-dis disc_preset.json
 ```
 
+### ASUS SDRW-08D2S-U (A814)
+
+On Linux, this firmware can calibrate blank sequential DVD-R media through native USB XDATA
+commands. The sampler uses the drive's existing spindle speed and exports the capacity reported
+by the blank track. The example uses an elevated shell for vendor-specific SCSI access.
+
+```sh
+sudo ./target/release/litho-core calibrate /dev/sr0 --anchors 16 --window 4 \
+  --export-dis disc_preset.json
+```
+
+Increase `--window` to collect more samples at each radius. Increase `--anchors` to sample
+more positions across the disc. Use the same anchors and compare two scans to check repeatability
+before interpreting changes in the fitted RMS.
+
 ## Windows Usage
 
 ### 1. Inspect Drive & Disc

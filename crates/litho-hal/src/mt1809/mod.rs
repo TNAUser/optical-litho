@@ -777,6 +777,9 @@ impl<T: ScsiTransport> CalibrationHal for Mt1809Drive<T> {
     }
 
     fn set_speed_kbps(&mut self, read_kbps: u16, write_kbps: u16) -> Result<()> {
+        if self.sample_mode == SampleMode::UsbBlankLpp {
+            return Ok(());
+        }
         mmc::set_speed_kbps(self.proto.transport_mut(), read_kbps, write_kbps)
     }
 
@@ -842,8 +845,14 @@ impl<T: ScsiTransport> CalibrationHal for Mt1809Drive<T> {
 
         // RAII 自动开启 14-bit 定时器并在退出（含错误路径）时无条件恢复原寄存器
         // 空白盘与已刻盘逐扇区模式均统一使用 3 字节极速轮询 + 529.2 kHz 精确时间戳对齐 + fg0/fg1 首尾平均
-        let mut guard = AngleTimerGuard::acquire(&mut self.proto)?;
+        let mut guard = match mode {
+            SampleMode::UsbBlankLpp => AngleTimerGuard::acquire_idle(&mut self.proto)?,
+            _ => AngleTimerGuard::acquire(&mut self.proto)?,
+        };
         let samples = match mode {
+            SampleMode::UsbBlankLpp => {
+                timer::sample_window_usb(guard.bus(), epoch, fg0, psn0, window, max_samples)?
+            }
             SampleMode::BlankFast3Byte | SampleMode::Full24BitLpp => {
                 timer::sample_window_fast_3byte(guard.bus(), epoch, fg0, psn0, window, max_samples)?
             }
