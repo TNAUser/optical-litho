@@ -31,6 +31,8 @@ pub enum HalError {
     Transport(#[from] TransportError),
     #[error("Drive capability error: {0}")]
     Drive(String),
+    #[error("angle timer active {stage} (mode=0x{mode:02X}, counter_hi=0x{high:02X})")]
+    TimerBusy { stage: &'static str, mode: u8, high: u8 },
 }
 
 pub type Result<T> = std::result::Result<T, HalError>;

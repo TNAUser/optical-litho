@@ -41,15 +41,25 @@ impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
     }
 
     pub fn acquire_idle(bus: &'a mut B) -> Result<Self> {
-        if bus.read_mem8(REG_SYNC_MODE)? != 0 || bus.read_mem8(REG_SYNC_CNT_HI)? & 0x40 != 0 {
-            return Err(HalError::Drive("angle timer is already active".into()));
-        }
         Self::acquire_inner(bus, true)
+    }
+
+    fn idle_high(bus: &mut B, stage: &'static str) -> Result<u8> {
+        let mode = bus.read_mem8(REG_SYNC_MODE)?;
+        let high = bus.read_mem8(REG_SYNC_CNT_HI)?;
+        if mode != 0 || high & 0x40 != 0 {
+            return Err(HalError::TimerBusy { stage, mode, high });
+        }
+        Ok(high)
     }
 
     fn acquire_inner(bus: &'a mut B, restore_exact_mux: bool) -> Result<Self> {
         let orig_40d0 = bus.read_mem8(REG_SYNC_MUX)?;
-        let orig_4825 = bus.read_mem8(REG_SYNC_CNT_HI)?;
+        let orig_4825 = if restore_exact_mux {
+            Self::idle_high(bus, "before sampling")?
+        } else {
+            bus.read_mem8(REG_SYNC_CNT_HI)?
+        };
         let orig_4826 = bus.read_mem8(REG_SYNC_CNT_LO)?;
 
         let guard = Self {
@@ -91,7 +101,11 @@ impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
         let restore_mux = self.bus.write_mem8(REG_SYNC_MUX, mux);
         let restore_hi = self.bus.write_mem8(REG_SYNC_CNT_HI, self.orig_4825);
         let restore_lo = self.bus.write_mem8(REG_SYNC_CNT_LO, self.orig_4826);
-        Ok(stop.and(restore_mux).and(restore_hi).and(restore_lo)?)
+        stop.and(restore_mux).and(restore_hi).and(restore_lo)?;
+        if self.restore_exact_mux {
+            Self::idle_high(self.bus, "after restoration")?;
+        }
+        Ok(())
     }
 }
 
@@ -420,6 +434,40 @@ pub(crate) fn sample_window_a814<T: ScsiTransport>(
 #[cfg(test)]
 mod usb_tests {
     use super::*;
+
+    #[test]
+    fn busy_timer_is_never_overwritten() {
+        use litho_transport::mock::MockScsiTransport;
+        for (mode, high) in [(3, 0), (0, 0x40)] {
+            let mock = MockScsiTransport::from_queue(
+                [0x10, mode, high].map(|v| Ok(vec![0, 0, 0, v])),
+            );
+            let mut proto = Mt1809Protocol::new(mock);
+            assert!(matches!(
+                AngleTimerGuard::acquire_idle(&mut proto),
+                Err(HalError::TimerBusy { mode: m, high: h, .. }) if (m, h) == (mode, high)
+            ));
+            assert!(proto.transport().history().iter().all(|op| op.cdb[1] == 2));
+        }
+    }
+
+    #[test]
+    fn check_idle_after_usb_timer_restore() {
+        use litho_transport::mock::MockScsiTransport;
+        for high in [0, 0x40] {
+            let replies = [0x10, 0, 0, 0].map(|v| Ok(vec![0, 0, 0, v]));
+            let writes = (0..9).map(|_| Ok(vec![]));
+            let check = [0, high].map(|v| Ok(vec![0, 0, 0, v]));
+            let mock = MockScsiTransport::from_queue(replies.into_iter().chain(writes).chain(check));
+            let mut proto = Mt1809Protocol::new(mock);
+            let result = AngleTimerGuard::acquire_idle(&mut proto).unwrap().release();
+            if high == 0 {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(HalError::TimerBusy { stage: "after restoration", .. })));
+            }
+        }
+    }
 
     fn read(value: u8, midpoint_s: f64) -> TimedByte {
         TimedByte { value, midpoint_s, duration_s: 0.001 }
