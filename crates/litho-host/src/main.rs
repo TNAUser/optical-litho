@@ -12,7 +12,18 @@ use litho_engine::{
     calibrate_disc, export_to_discimage, CalibrationConfig, CalibrationMode,
     DramCalibrationSampler, PitchFitOrder, DIS_DEFAULT_CHANNEL_BIT_NM, DVD_DEFAULT_TOTAL_SECTORS,
 };
-use litho_hal::{Mt1809Drive, OpticalScanHal, SampleMode};
+use litho_hal::{Mt1809Drive, SampleMode};
+#[cfg(windows)]
+use litho_hal::OpticalScanHal;
+#[cfg(target_os = "linux")]
+use litho_hal::{InquiryInfo, mmc};
+#[cfg(target_os = "linux")]
+use litho_transport::SgIoTransport;
+
+#[cfg(windows)]
+type PlatformTransport = litho_transport::SptiTransport;
+#[cfg(target_os = "linux")]
+type PlatformTransport = SgIoTransport;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -23,6 +34,8 @@ fn print_usage() {
     eprintln!("  litho-core info <drive>");
     eprintln!("  litho-core calibrate <drive> [options]");
     eprintln!("  litho-core --version | --help");
+    #[cfg(target_os = "linux")]
+    eprintln!("  <drive> is an optical device path, e.g. /dev/sr0");
     eprintln!();
     eprintln!("Calibrate Options:");
     eprintln!("  --mode blank|recorded      Calibration mode (default: blank)");
@@ -48,6 +61,7 @@ fn parse_u32_auto(s: &str) -> Result<u32, String> {
     }
 }
 
+#[cfg(windows)]
 fn cmd_info(drive_arg: &str) -> Result<(), String> {
     let mut drv = Mt1809Drive::open_spti(drive_arg).map_err(|e| e.to_string())?;
     let info = drv.get_drive_info().map_err(|e| e.to_string())?;
@@ -61,19 +75,7 @@ fn cmd_info(drive_arg: &str) -> Result<(), String> {
             "Stock"
         }
     );
-    println!("Profile   : {} (0x{:04X})", info.profile_name, info.profile_id);
-    let state_label = if info.profile_id == 0x0000 {
-        "No Disc"
-    } else if info.is_blank() {
-        "Blank"
-    } else {
-        "Recorded/Closed"
-    };
-    println!("DiscState : 0x{:02X} ({state_label})", info.disc_status);
-    println!(
-        "Media ID  : {}",
-        if info.media_id.is_empty() { "N/A" } else { &info.media_id }
-    );
+    print_media_info(&info);
     if let Ok(desc) = drv.read_disc_descriptor() {
         println!(
             "DiscDesc  : disc_idx=0x{:02X} speed_class={} cached=0x{:02X} max_x={} desc={:02X?}",
@@ -90,6 +92,58 @@ fn cmd_info(drive_arg: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_info(drive_arg: &str) -> Result<(), String> {
+    let mut transport = SgIoTransport::open(drive_arg, false).map_err(|e| e.to_string())?;
+    let info = mmc::get_drive_info(&mut transport).map_err(|e| e.to_string())?;
+    println!("Drive     : {} {} (Rev {})", info.vendor, info.product, info.revision);
+    print_media_info(&info);
+    Ok(())
+}
+
+fn print_media_info(info: &litho_hal::DriveInfo) {
+    println!("Profile   : {} (0x{:04X})", info.profile_name, info.profile_id);
+    let state_label = if info.profile_id == 0x0000 {
+        "No Disc"
+    } else if info.disc_status == 0xFF {
+        "Unknown"
+    } else if info.is_blank() {
+        "Blank"
+    } else {
+        "Recorded/Closed"
+    };
+    println!("DiscState : 0x{:02X} ({state_label})", info.disc_status);
+    println!(
+        "Media ID  : {}",
+        if info.media_id.is_empty() { "N/A" } else { &info.media_id }
+    );
+}
+
+#[cfg(windows)]
+fn open_calibration_drive(drive: &str) -> Result<Mt1809Drive<PlatformTransport>, String> {
+    Mt1809Drive::open_spti(drive).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn open_calibration_drive(drive: &str) -> Result<Mt1809Drive<PlatformTransport>, String> {
+    let mut transport = SgIoTransport::open(drive, true).map_err(|e| e.to_string())?;
+    let identity = mmc::inquiry(&mut transport).map_err(|e| e.to_string())?;
+    verify_calibration_drive(&identity)?;
+    Ok(Mt1809Drive::new(transport))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_calibration_drive(identity: &InquiryInfo) -> Result<(), String> {
+    if identity.vendor == "PIONEER" && identity.product == "DVD-RW DVR-220L" {
+        return Ok(());
+    }
+
+    Err(format!(
+        "{} {} (Rev {}) has no verified Linux calibration driver. The MT1809 sampler requires a Pioneer DVR-220L. Use 'info' to inspect the disc with standard MMC commands.",
+        identity.vendor, identity.product, identity.revision
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,7 +279,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let mut drv = Mt1809Drive::open_spti(drive_arg).map_err(|e| e.to_string())?;
+    let mut drv = open_calibration_drive(drive_arg)?;
     let info = drv.get_drive_info().map_err(|e| e.to_string())?;
     if info.profile_id == 0x0000 {
         return Err(
@@ -407,5 +461,26 @@ fn main() -> ExitCode {
             eprintln!("Error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_requires_a_supported_drive_identity() {
+        let asus = InquiryInfo {
+            vendor: "ASUS".into(),
+            product: "SDRW-08D2S-U".into(),
+            revision: "A814".into(),
+        };
+        let pioneer = InquiryInfo {
+            vendor: "PIONEER".into(),
+            product: "DVD-RW DVR-220L".into(),
+            revision: "1.00".into(),
+        };
+        assert!(verify_calibration_drive(&asus).unwrap_err().contains("A814"));
+        assert!(verify_calibration_drive(&pioneer).is_ok());
     }
 }

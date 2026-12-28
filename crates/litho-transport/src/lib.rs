@@ -7,6 +7,8 @@
 
 pub mod mock;
 pub mod mt1809;
+#[cfg(target_os = "linux")]
+mod sg_io;
 #[cfg(windows)]
 pub mod spti;
 
@@ -21,6 +23,8 @@ pub use mt1809::{
     LutConfigAck, MMIO_4000_DUMP_LEN, MT1809_RAW_PSN_MAGIC, Mt1809Protocol, OPTICAL_SCAN_FRAME_LEN,
     OpticalFeedback, OpticalScanSample, SERVO_DSP_PAGE_DUMP_LEN,
 };
+#[cfg(target_os = "linux")]
+pub use sg_io::SgIoTransport;
 #[cfg(windows)]
 pub use spti::SptiTransport;
 
