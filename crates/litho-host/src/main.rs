@@ -158,6 +158,15 @@ enum SamplerChoice {
     Snapshot,
 }
 
+// MMC disc status bits 0..1 must report empty. Bit 4 identifies erasable media.
+fn asus_blank_medium(profile: u16, status: u8) -> Option<&'static str> {
+    match (profile, status & 0x13) {
+        (0x0011, 0x00) => Some("DVD-R"),
+        (0x0014, 0x10) => Some("DVD-RW"),
+        _ => None,
+    }
+}
+
 fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     let mut mode = CalibrationMode::BlankLpp;
     let mut sampler = SamplerChoice::Auto;
@@ -289,7 +298,7 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
     let info = drv.get_drive_info().map_err(|e| e.to_string())?;
     if info.profile_id == 0x0000 {
         return Err(
-            "No disc detected in drive; please insert a DVD-R disc before calibrating".to_string(),
+            "No disc detected in drive; please insert a supported disc before calibrating".to_string(),
         );
     }
     let usb_blank = drv.sample_mode() == SampleMode::UsbBlankLpp;
@@ -298,16 +307,17 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         return Err("The snapshot sampler requires an ASUS A814 with F1/E0 firmware".into());
     }
     if usb_blank {
-        if mode != CalibrationMode::BlankLpp || info.profile_id != 0x0011 || !info.is_blank() {
-            return Err("ASUS A814 calibration requires an unused sequential DVD-R in blank mode".into());
-        }
+        let medium = asus_blank_medium(info.profile_id, info.disc_status)
+            .filter(|_| mode == CalibrationMode::BlankLpp)
+            .ok_or("ASUS A814 requires a blank sequential DVD-R or DVD-RW in blank mode")?;
+        println!("Detected blank sequential {medium} (0x{:04X})", info.profile_id);
         if sampler == SamplerChoice::Dram || speed_kbps.is_some() {
             return Err("ASUS A814 calibration uses USB sampling at the drive's existing speed".into());
         }
     }
     let total_sectors = match total_sectors {
         Some(sectors) => sectors,
-        None if usb_blank && export_dis_path.is_some() => {
+        None if usb_blank => {
             mmc::read_blank_capacity(drv.protocol_mut().transport_mut()).map_err(|e| e.to_string())?
         }
         None => DVD_DEFAULT_TOTAL_SECTORS,
@@ -350,6 +360,9 @@ fn cmd_calibrate(drive_arg: &str, args: &[String]) -> Result<(), String> {
         cfg.lba_end = end;
     }
 
+    if usb_blank && cfg.lba_end >= total_sectors {
+        return Err(format!("Last anchor exceeds the blank track capacity ({total_sectors} sectors)"));
+    }
     if use_a814_snapshot {
         drv.set_sample_mode(SampleMode::UsbA814Snapshot);
     } else if !usb_blank {
@@ -506,6 +519,18 @@ fn main() -> ExitCode {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asus_media_detection_requires_matching_blank_sequential_media() {
+        assert_eq!(asus_blank_medium(0x11, 0), Some("DVD-R"));
+        assert_eq!(asus_blank_medium(0x14, 0x10), Some("DVD-RW"));
+        for (profile, status) in [
+            (0x11, 1), (0x11, 2), (0x11, 0x10), (0x14, 0), (0x14, 0x11),
+            (0x14, 0x12), (0x14, 0xff), (0x13, 0x10), (0x1a, 0x10), (0, 0),
+        ] {
+            assert_eq!(asus_blank_medium(profile, status), None);
+        }
+    }
 
     #[test]
     fn calibration_requires_a_supported_drive_identity() {

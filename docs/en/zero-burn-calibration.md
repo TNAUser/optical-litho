@@ -59,8 +59,10 @@ validation on the Pioneer.
 
 ### ASUS SDRW-08D2S-U (A814)
 
-On Linux, this firmware can calibrate blank sequential DVD-R media through native USB XDATA
-commands. The sampler uses the drive's existing spindle speed and exports the capacity reported
+On Linux, the ASUS path detects blank sequential DVD-R (0x0011) or DVD-RW
+(0x0014, experimental) from the MMC profile and disc status. Use the same command
+for both. Recorded media, restricted-overwrite DVD-RW and DVD+RW are rejected.
+Calibration does not erase, format or record the disc. The sampler uses the drive's existing spindle speed and exports the capacity reported
 by the blank track. The example uses an elevated shell for vendor-specific SCSI access.
 
 ```sh
