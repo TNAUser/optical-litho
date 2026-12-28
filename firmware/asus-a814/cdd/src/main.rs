@@ -108,7 +108,7 @@ fn decode(image: &[u8], entries: &[IndexEntry], huffman: &HuffmanCodec) -> Resul
 fn fixed_snapshot_mode(block: usize) -> Option<Mode> {
     match block {
         69 => Some(Mode::Compat),
-        70 | 110..=112 | 114..=140 => Some(Mode::Compact),
+        70 | 110..=111 | 115..=133 | 135..=141 => Some(Mode::Compact),
         _ => None,
     }
 }
@@ -156,7 +156,7 @@ fn pack(original: &[u8], edited: &[u8], fixed: bool) -> Result<(Vec<u8>, usize),
                 encoded = dictionary.encode_subblock(&edited[range], block, &huffman, mode)?;
                 &encoded
             } else {
-                let in_repacked_window = (69..71).contains(&block) || (110..141).contains(&block);
+                let in_repacked_window = (69..71).contains(&block) || (110..142).contains(&block);
                 if fixed && !in_repacked_window && cursor != old_offset {
                     return Err("fixed snapshot moved an unchanged compressed block".into());
                 }

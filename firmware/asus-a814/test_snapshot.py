@@ -22,6 +22,7 @@ class Mcu:
                      0x4826: 0x34, 0x51E1: 0x95, 0x51E2: 0xAC, 0x47D7: 0xBF}
         self.read_sequence = {}
         self.writes = []
+        self.lpp_reads = []
         self.steps = 0
 
     def get_a(self):
@@ -71,6 +72,8 @@ class Mcu:
             self.pc += distance if distance < 128 else distance - 256
 
     def mmio_read(self, address):
+        if 0x564B <= address <= 0x564D:
+            self.lpp_reads.append(address)
         if address in (0x564B, 0x564C, 0x564D, 0x4825, 0x4826, 0x51E1, 0x51E2):
             assert not self.direct[0xA8] & 0x80, "sampling ran with interrupts enabled"
         sequence = self.read_sequence.get(address)
@@ -120,6 +123,8 @@ class Mcu:
             self.set_a(self.ram[self.reg(op & 7)])
         elif 0xF8 <= op <= 0xFF:
             self.ram[self.reg(op & 7)] = self.get_a()
+        elif op == 0x49:
+            self.set_a(self.get_a() | self.ram[self.reg(1)])
         elif 0x68 <= op <= 0x6F:
             self.set_a(self.get_a() ^ self.ram[self.reg(op & 7)])
         elif 0xD8 <= op <= 0xDF:
@@ -177,6 +182,18 @@ def main():
         assert mcu.run({0x6687}) == 0x6687
         assert not mcu.writes
 
+    # A transition in any byte must finish the triplet and retry. Only
+    # the second, stable pair may supply the response.
+    triplet = [0x564B, 0x564C, 0x564D]
+    for address in triplet:
+        mcu = Mcu(rom, 0xE0)
+        stable = mcu.mmio[address]
+        mcu.read_sequence[address] = [stable ^ 0x10, stable]
+        assert mcu.run({0x3EFE}) == 0x3EFE
+        assert mcu.lpp_reads == triplet * 4
+        payload = bytes(v for a, v in mcu.writes if a == 0x47B1)
+        assert payload == b"A8" + bytes.fromhex("130020523495ac000100")
+
     for ie in (0x85, 0x05):
         for flags in range(4):
             mcu = Mcu(rom, 0xE0, ie)
@@ -185,6 +202,7 @@ def main():
             if flags & 2:
                 mcu.read_sequence[0x4825] = [0x52, 0x53] * 3
             assert mcu.run({0x3EFE}) == 0x3EFE
+            assert mcu.lpp_reads == triplet * (6 if flags & 1 else 2)
             assert mcu.direct[0x81] == 0x41, "unbalanced stack"
             assert mcu.direct[0xA8] == ie
             assert mcu.direct[0xD0] == 0x98

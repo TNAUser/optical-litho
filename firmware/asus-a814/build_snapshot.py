@@ -68,12 +68,12 @@ def snapshot_program():
     p.label("sector")
     p.read(0x564B)
     p.emit(0xFA, 0xA3, 0xE0, 0xFB, 0xA3, 0xE0, 0xFC)
+    # Finish each pass through the LPP registers on the low byte, even
+    # when an upper byte changes. Preserve the differences in R1.
     p.read(0x564B)
-    p.emit(0x6A)  # XRL A,R2
-    p.branch("retry_sector", 0x70)
-    p.emit(0xA3, 0xE0, 0x6B)
+    p.emit(0x6A, 0xF9, 0xA3, 0xE0, 0x6B, 0x49, 0xF9)
+    p.emit(0xA3, 0xE0, 0x6C, 0x49)
     p.branch("timer_init", 0x60)
-    p.label("retry_sector")
     p.branch("sector", 0xDF)
     p.emit(0xD2, 0xF0)  # flags bit 0: sector unstable
 

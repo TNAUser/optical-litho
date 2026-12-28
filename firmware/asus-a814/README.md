@@ -2,7 +2,11 @@
 
 The application adds the read-only, 12-byte `F1/E0` snapshot used by `litho-core calibrate --sampler snapshot`. It returns a physical sector number, a raw angular counter, a raw spindle period and flags for unstable sector or timer reads. The firmware takes closely spaced sequential register reads and sends them in one USB response.
 
-The patch and installer were qualified on an ASUS SDRW-08D2S-U with revision A814 and USB ID `0e8d:1887`. The installer currently requires the exact qualified stock dump and generated patch hashes. The USB identity alone is insufficient. Keep the original dump from your own drive.
+The snapshot was tested on an ASUS SDRW-08D2S-U with revision A814 and USB ID `0e8d:1887`. The installer currently requires the exact qualified stock dump and generated patch hashes. The USB identity alone is insufficient. Keep the original dump from your own drive.
+
+Each sector check reads 0x564B, 0x564C and 0x564D twice, in order. Finish both passes even on mismatch. The previous handler stopped after the middle byte on the second pass and could return a stale sector indefinitely. Reading the low byte separately restored progress. The exact hardware latch behavior is undocumented.
+
+On one blank DVD-R the corrected command alone returned 67 consecutive +16 sector changes at LBA 0x004000 and 117 at 0x100000. This checks sector progress only. A window with no accepted samples cannot establish spindle speed or calibration accuracy. The hardware test upgraded an earlier snapshot build. The stock-to-current path below was checked offline.
 
 ## Back up and build
 
@@ -26,7 +30,7 @@ cargo run --locked --manifest-path cdd/Cargo.toml -- \
 
 Stock SHA-256 `b2f091f4b43406b83632ae04abf808db0ad6c1252cfa74125dff5cbbdd0e418b`.
 
-Snapshot SHA-256 `1b854d322cca58f0917233d479bade55547883001be01f6d1860e3f945024f83`.
+Snapshot SHA-256 `516c5b1d5cd5a802cc93853343d69ad4734026d939e8d5f69b31f46be1b34318`.
 
 ## Install and verify
 
