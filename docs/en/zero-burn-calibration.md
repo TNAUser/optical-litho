@@ -20,7 +20,7 @@ Traditionally, this requires burning test discs, photographing them, and manuall
 
 ## Requirements
 
-- **OS**: Windows (uses native Windows SPTI; administrator privileges may be required depending on your system's optical drive access policy).
+- **OS**: Windows (SPTI) or Linux (SG_IO). The account running the CLI needs access to the optical device.
 - **Toolchain** (to build from source): Rust 1.85+ (Edition 2024).
 - **Optical Drive**: MediaTek MT1809-based DVD writers (tested on Pioneer DVR-220L).
 - **Media**: Blank DVD-R (recorded DVD-R readback mode is also supported).
@@ -37,7 +37,27 @@ The standalone executable is produced at `target\release\litho-core.exe`.
 
 ---
 
-## Usage
+## Linux
+
+Build and inspect the connected drive and disc:
+
+```sh
+cargo build --release --bin litho-core
+./target/release/litho-core info /dev/sr0
+```
+
+`info` opens the drive read-only and uses standard MMC commands for identity, profile, disc
+status, and DVD-R media ID. The Linux calibration path opens the device read/write to configure
+the drive and checks its SCSI identity before using the MT1809 driver. On Linux this path currently
+accepts the Pioneer DVR-220L described above. Linux requires `CAP_SYS_RAWIO` for
+vendor-specific SCSI commands on `/dev/sr*`. Live calibration through SG_IO still needs
+validation on that model.
+
+```sh
+./target/release/litho-core calibrate /dev/sr0 --export-dis disc_preset.json
+```
+
+## Windows Usage
 
 ### 1. Inspect Drive & Disc
 
