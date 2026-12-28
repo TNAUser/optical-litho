@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "a814-cdd"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mt1809-cdd = { git = "https://github.com/TNAUser/odd-firmware-toolkit.git", rev = "72091283bc96091fd624d7fe64c333378068579a" }

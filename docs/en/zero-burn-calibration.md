@@ -49,9 +49,9 @@ cargo build --release --bin litho-core
 `info` opens the drive read-only and uses standard MMC commands for identity, profile, disc
 status, and DVD-R media ID. The Linux calibration path opens the device read/write to configure
 the drive and checks its SCSI identity before using the MT1809 driver. On Linux this path currently
-accepts the Pioneer DVR-220L described above. Linux requires `CAP_SYS_RAWIO` for
+accepts the Pioneer DVR-220L and the ASUS SDRW-08D2S-U (A814) described below. Linux requires `CAP_SYS_RAWIO` for
 vendor-specific SCSI commands on `/dev/sr*`. Live calibration through SG_IO still needs
-validation on that model.
+validation on the Pioneer.
 
 ```sh
 ./target/release/litho-core calibrate /dev/sr0 --export-dis disc_preset.json
@@ -67,6 +67,10 @@ by the blank track. The example uses an elevated shell for vendor-specific SCSI 
 sudo ./target/release/litho-core calibrate /dev/sr0 --anchors 16 --window 4 \
   --export-dis disc_preset.json
 ```
+
+For an ASUS with the [A814 snapshot firmware](../../firmware/asus-a814/README.md), use
+`--sampler snapshot` to read sector and angle in one USB response. Use
+`--sampler legacy` for the individual XDATA reads. Both modes use the same calibration fit.
 
 Increase `--window` to collect more samples at each radius. Increase `--anchors` to sample
 more positions across the disc. Use the same anchors and compare two scans to check repeatability

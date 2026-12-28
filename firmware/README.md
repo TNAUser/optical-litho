@@ -1,5 +1,7 @@
 # MT1809 Custom Firmware Package (Pioneer DVR-220L / QSI DDW-243S)
 
+For the ASUS SDRW-08D2S-U, see the [separate A814 firmware and Linux installer](asus-a814/README.md).
+
 本目录汇总了 `optical-litho` 最新的 **Milestone 2 v2.5** 定制固件、原厂 `120605` 恢复固件以及 Windows 安全刷写工具。
 
 > **适用型号**：仅限基于 **MediaTek MT1809** 的 `PIONEER DVD-RW DVR-220L`（OEM: `QSI DDW-243S`，基线固件 `120605`）。**切勿刷入其他型号光驱！**
