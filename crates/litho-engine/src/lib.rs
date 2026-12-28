@@ -15,6 +15,7 @@ mod native;
 pub use native::{LinearSpiral, RenderGeometry};
 
 pub use calibrate::{
+    PhaseModel, calibrate_disc_with_model, calibrate_from_windows_with_model,
     analyze_radius_window, calibrate_disc, calibrate_from_windows, fit_phase_locked,
     fit_spiral_coarse, CalibrationConfig, CalibrationError, CalibrationMode, CalibrationReport,
     CalibrationWarning, RadiusMeasurement, WarningKind, DEFAULT_LPP_DELAY_SECTORS,
@@ -119,6 +120,32 @@ mod tests {
         assert!(report.warnings.iter().any(|w| w.kind == WarningKind::WindowDropped && w.lba == Some(lbas[3])));
         assert!(report.warnings.iter().any(|w| w.kind == WarningKind::OutlierRejected && w.lba == Some(lbas[7])));
         assert!(report.phase_rms_deg < 0.5, "Inlier RMS should exclude rejected outliers, got {}", report.phase_rms_deg);
+
+        let linear = calibrate_from_windows_with_model(
+            "MCC 03RG20",
+            &windows,
+            CalibrationMode::RecordedSector,
+            DEFAULT_RECORDED_DELAY_SECTORS,
+            PhaseModel::Linear { total_sectors: 2_297_888 },
+        ).unwrap();
+        assert_eq!(linear.rejected_count, 2);
+        let preset = export_to_discimage(
+            &linear.model, 2_297_888, DIS_DEFAULT_CHANNEL_BIT_NM, PitchFitOrder::Linear,
+        );
+        assert!((linear.phase_rms_deg - preset.rms_deg).abs() < 0.0001);
+        assert_eq!(report.phase_model, PhaseModel::Constant);
+        assert!(serde_json::to_value(&report).unwrap().get("phase_model").is_none());
+        let json = serde_json::to_string(&linear).unwrap();
+        let restored: CalibrationReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.phase_model, linear.phase_model);
+
+        // A missing anchor must be reconsidered, while the 35-degree error stays rejected.
+        let mut refined = report.model.clone();
+        refined.phase_anchors.remove(1);
+        let res = calibrate::refine_linear_phase(&mut refined, &report.measurements, 2_297_888).unwrap();
+        assert_eq!(refined.phase_anchors.len(), report.inlier_count);
+        assert!(res.iter().flatten().any(|e| e.abs() > 30.0));
+        assert!(calibrate::refine_linear_phase(&mut refined, &report.measurements, 100).is_err());
 
         let preset3 = export_to_discimage(
             &report.model,

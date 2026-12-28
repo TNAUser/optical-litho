@@ -46,3 +46,17 @@ cubic. Linear won five pairs against cubic. Including three noisier legacy
 reports gave 1.7560°, 1.6413° and 1.6425° respectively across 30 pairs.
 These are repeatability measurements on one disc. They do not measure
 absolute burn accuracy or validate extrapolation past the measured radii.
+
+## Intermediate calibration model
+
+Use `calibrate <drive> --model linear` to refine turn assignments after the
+initial constant-pitch unwrap. The fit rechecks all coherent measurements until
+the selected anchors and turn counts stabilize. The report stores the selected
+anchors, linear phase errors and RMS. S0, K, theta0 and sector-rate residuals
+still describe the constant bootstrap. For native rendering use LinearSpiral::fit
+with the report model and the capacity stored in phase_model.linear.total_sectors.
+
+The default `--model constant` preserves previous reports. Either model works
+without exporting a preset. The independent `--fit-order 2|3|5` controls export
+only. Order 2 uses the analytic constant model. Orders 3 and 5 fit the selected
+anchors. Use the actual medium capacity for `--total-sectors` when needed.
