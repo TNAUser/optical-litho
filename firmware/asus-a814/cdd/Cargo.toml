@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "a814-cdd"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mt1887-cdd = { git = "https://github.com/Txoka/odd-firmware-toolkit.git", rev = "2688a6d1de5ee346bce04ca019b2dba734c3a9af" }

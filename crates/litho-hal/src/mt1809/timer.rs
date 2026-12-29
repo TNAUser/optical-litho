@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use litho_transport::DebugMemoryBus;
+use litho_transport::{DebugMemoryBus, Mt1809Protocol, ScsiTransport};
 
 use crate::mt1809::regs::*;
 use crate::{HalError, Result, TrackingSample};
@@ -15,6 +15,10 @@ pub enum SampleMode {
     BlankFast3Byte,
     /// 已刻盘逐扇区模式（同样采用 3 字节极速轮询 `0x564D` + `0x4825:0x4826` + `529.2 kHz` 时间戳对齐与 `fg0/fg1` 首尾平均，遇跳变自动 24-bit 重同步）。
     Full24BitLpp,
+    /// Blank DVD-R sampling with independently timed USB register reads.
+    UsbBlankLpp,
+    /// Blank DVD-R sampling with the A814 F1/E0 snapshot firmware.
+    UsbA814Snapshot,
 }
 
 /// 14-bit 硬件角度定时器 RAII 守护对象（`0x40D0`, `0x4825`, `0x4826`, `0x482E`）。
@@ -26,14 +30,36 @@ pub struct AngleTimerGuard<'a, B: DebugMemoryBus + ?Sized> {
     orig_40d0: u8,
     orig_4825: u8,
     orig_4826: u8,
+    restore_exact_mux: bool,
     active: bool,
 }
 
 impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
     /// 备份并使能 MT1809 14-bit 硬件角度定时器。
     pub fn acquire(bus: &'a mut B) -> Result<Self> {
+        Self::acquire_inner(bus, false)
+    }
+
+    pub fn acquire_idle(bus: &'a mut B) -> Result<Self> {
+        Self::acquire_inner(bus, true)
+    }
+
+    fn idle_high(bus: &mut B, stage: &'static str) -> Result<u8> {
+        let mode = bus.read_mem8(REG_SYNC_MODE)?;
+        let high = bus.read_mem8(REG_SYNC_CNT_HI)?;
+        if mode != 0 || high & 0x40 != 0 {
+            return Err(HalError::TimerBusy { stage, mode, high });
+        }
+        Ok(high)
+    }
+
+    fn acquire_inner(bus: &'a mut B, restore_exact_mux: bool) -> Result<Self> {
         let orig_40d0 = bus.read_mem8(REG_SYNC_MUX)?;
-        let orig_4825 = bus.read_mem8(REG_SYNC_CNT_HI)?;
+        let orig_4825 = if restore_exact_mux {
+            Self::idle_high(bus, "before sampling")?
+        } else {
+            bus.read_mem8(REG_SYNC_CNT_HI)?
+        };
         let orig_4826 = bus.read_mem8(REG_SYNC_CNT_LO)?;
 
         let guard = Self {
@@ -41,6 +67,7 @@ impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
             orig_40d0,
             orig_4825,
             orig_4826,
+            restore_exact_mux,
             active: true,
         };
 
@@ -65,10 +92,19 @@ impl<'a, B: DebugMemoryBus + ?Sized> AngleTimerGuard<'a, B> {
     }
 
     fn restore_inner(&mut self) -> Result<()> {
-        self.bus.write_mem8(REG_SYNC_MODE, 0x00)?;
-        self.bus.write_mem8(REG_SYNC_MUX, self.orig_40d0 & 0x9F)?;
-        self.bus.write_mem8(REG_SYNC_CNT_HI, self.orig_4825)?;
-        self.bus.write_mem8(REG_SYNC_CNT_LO, self.orig_4826)?;
+        let mux = if self.restore_exact_mux {
+            self.orig_40d0
+        } else {
+            self.orig_40d0 & 0x9F
+        };
+        let stop = self.bus.write_mem8(REG_SYNC_MODE, 0);
+        let restore_mux = self.bus.write_mem8(REG_SYNC_MUX, mux);
+        let restore_hi = self.bus.write_mem8(REG_SYNC_CNT_HI, self.orig_4825);
+        let restore_lo = self.bus.write_mem8(REG_SYNC_CNT_LO, self.orig_4826);
+        stop.and(restore_mux).and(restore_hi).and(restore_lo)?;
+        if self.restore_exact_mux {
+            Self::idle_high(self.bus, "after restoration")?;
+        }
         Ok(())
     }
 }
@@ -257,4 +293,208 @@ pub fn sample_window_full_24bit<B: DebugMemoryBus + ?Sized>(
 ) -> Result<Vec<TrackingSample>> {
     let (_, psn0) = read_lpp_psn_safe(bus, epoch, 5)?;
     sample_window_fast_3byte(bus, epoch, fg0, psn0, window, max_samples)
+}
+
+// The USB bridge services each XDATA read separately. At 529.2 kHz the
+// counter can advance several high bytes between commands.
+struct TimedByte {
+    value: u8,
+    midpoint_s: f64,
+    duration_s: f64,
+}
+
+fn read_timed(bus: &mut (impl DebugMemoryBus + ?Sized), epoch: Instant, addr: u16) -> Result<TimedByte> {
+    let before = epoch.elapsed().as_secs_f64();
+    let value = bus.read_mem8(addr)?;
+    let after = epoch.elapsed().as_secs_f64();
+    Ok(TimedByte { value, midpoint_s: (before + after) / 2.0, duration_s: after - before })
+}
+
+fn usb_timer_ticks(before: &TimedByte, low: &TimedByte, after: &TimedByte) -> Option<f64> {
+    let first = before.value & 0x3f;
+    let last = after.value & 0x3f;
+    // The timer stops at 0x3fff until the next index pulse.
+    if last < first || last == 0x3f || before.value & after.value & 0x40 == 0 {
+        return None;
+    }
+    let elapsed = after.midpoint_s - before.midpoint_s;
+    let delta = f64::from(last - first) * 256.0;
+    if elapsed <= 0.0 || (delta - elapsed * SYNC_TIMER_HZ).abs() > 730.0 {
+        return None;
+    }
+    let estimated = f64::from(first) * 256.0 + 127.5
+        + delta * (low.midpoint_s - before.midpoint_s) / elapsed;
+    let low = f64::from(low.value);
+    let ticks = low + ((estimated - low) / 256.0).round() * 256.0;
+    (0.0..16383.0).contains(&ticks).then_some(ticks)
+}
+
+pub(crate) fn sample_window_usb<B: DebugMemoryBus + ?Sized>(
+    bus: &mut B,
+    epoch: Instant,
+    fg: u16,
+    mut psn: u32,
+    window: Duration,
+    max_samples: usize,
+) -> Result<Vec<TrackingSample>> {
+    let rpm = fg_period_to_rpm(fg);
+    let ticks_per_rev = SYNC_TIMER_HZ * 60.0 / rpm;
+    let deadline = Instant::now() + window;
+    let mut last_psn_time = epoch.elapsed().as_secs_f64();
+    let mut samples = Vec::new();
+    while Instant::now() < deadline && samples.len() < max_samples {
+        let position = read_timed(bus, epoch, REG_LPP_PSN_LO)?;
+        let advance = position.value.wrapping_sub(psn as u8);
+        if advance > 0x60 || position.midpoint_s - last_psn_time > 0.050 {
+            (last_psn_time, psn) = read_lpp_psn_safe(bus, epoch, 5)?;
+            continue;
+        }
+        psn += u32::from(advance);
+        last_psn_time = position.midpoint_s;
+
+        let before = read_timed(bus, epoch, REG_SYNC_CNT_HI)?;
+        let low = read_timed(bus, epoch, REG_SYNC_CNT_LO)?;
+        let after = read_timed(bus, epoch, REG_SYNC_CNT_HI)?;
+        if [position.duration_s, before.duration_s, low.duration_s, after.duration_s]
+            .into_iter().any(|duration| duration > 0.0025) || !is_valid_lpp_psn(psn)
+        {
+            continue;
+        }
+        if let Some(ticks) = usb_timer_ticks(&before, &low, &after) {
+            let at_position = ticks - (low.midpoint_s - position.midpoint_s) * SYNC_TIMER_HZ;
+            samples.push(TrackingSample {
+                timestamp_s: position.midpoint_s,
+                psn,
+                rpm,
+                angle_frac: at_position.rem_euclid(ticks_per_rev) / ticks_per_rev,
+            });
+        }
+    }
+    Ok(samples)
+}
+
+const A814_SNAPSHOT_CDB: [u8; 10] = [0xF1, 0xE0, 0, 0, 0, 0, 0, 0, 12, 0];
+
+fn a814_tracking_sample(
+    reply: &[u8],
+    timestamp_s: f64,
+    ticks_per_rev: f64,
+) -> Result<Option<TrackingSample>> {
+    let [b'A', b'8', psn_hi, psn_mid, psn_lo, timer_hi, timer_lo, fg_hi, fg_lo, flags, 1, 0] =
+        *reply
+    else {
+        return Err(HalError::Drive("expected an A814 F1/E0 snapshot v1 reply".into()));
+    };
+    let psn = u32::from_be_bytes([0, psn_hi, psn_mid, psn_lo]);
+    let raw_timer = u16::from_be_bytes([timer_hi, timer_lo]);
+    let ticks = raw_timer & 0x3FFF;
+    let fg = u16::from_be_bytes([fg_hi, fg_lo]) & 0x7FFF;
+    // The timer is zero before the first index and saturates before the next index.
+    if flags != 0
+        || !is_valid_lpp_psn(psn)
+        || !is_valid_fg(fg)
+        || raw_timer & 0x4000 == 0
+        || ticks == 0
+        || ticks == 0x3FFF
+    {
+        return Ok(None);
+    }
+    Ok(Some(TrackingSample {
+        timestamp_s,
+        psn,
+        rpm: fg_period_to_rpm(fg),
+        angle_frac: (f64::from(ticks) / ticks_per_rev).rem_euclid(1.0),
+    }))
+}
+
+pub(crate) fn sample_window_a814<T: ScsiTransport>(
+    proto: &mut Mt1809Protocol<T>,
+    epoch: Instant,
+    fg: u16,
+    window: Duration,
+    max_samples: usize,
+) -> Result<Vec<TrackingSample>> {
+    let ticks_per_rev = SYNC_TIMER_HZ * 60.0 / fg_period_to_rpm(fg);
+    let deadline = Instant::now() + window;
+    let mut samples = Vec::new();
+    while Instant::now() < deadline && samples.len() < max_samples {
+        let start = epoch.elapsed().as_secs_f64();
+        let reply = proto.transport_mut().data_in(&A814_SNAPSHOT_CDB, 12, 15)?;
+        let end = epoch.elapsed().as_secs_f64();
+        // USB time is used only to count revolutions between hardware phase reads.
+        if let Some(sample) = a814_tracking_sample(&reply, (start + end) / 2.0, ticks_per_rev)? {
+            if end - start <= 0.0025 {
+                samples.push(sample);
+            }
+        }
+    }
+    Ok(samples)
+}
+
+#[cfg(test)]
+mod usb_tests {
+    use super::*;
+
+    #[test]
+    fn busy_timer_is_never_overwritten() {
+        use litho_transport::mock::MockScsiTransport;
+        for (mode, high) in [(3, 0), (0, 0x40)] {
+            let mock = MockScsiTransport::from_queue(
+                [0x10, mode, high].map(|v| Ok(vec![0, 0, 0, v])),
+            );
+            let mut proto = Mt1809Protocol::new(mock);
+            assert!(matches!(
+                AngleTimerGuard::acquire_idle(&mut proto),
+                Err(HalError::TimerBusy { mode: m, high: h, .. }) if (m, h) == (mode, high)
+            ));
+            assert!(proto.transport().history().iter().all(|op| op.cdb[1] == 2));
+        }
+    }
+
+    #[test]
+    fn check_idle_after_usb_timer_restore() {
+        use litho_transport::mock::MockScsiTransport;
+        for high in [0, 0x40] {
+            let replies = [0x10, 0, 0, 0].map(|v| Ok(vec![0, 0, 0, v]));
+            let writes = (0..9).map(|_| Ok(vec![]));
+            let check = [0, high].map(|v| Ok(vec![0, 0, 0, v]));
+            let mock = MockScsiTransport::from_queue(replies.into_iter().chain(writes).chain(check));
+            let mut proto = Mt1809Protocol::new(mock);
+            let result = AngleTimerGuard::acquire_idle(&mut proto).unwrap().release();
+            if high == 0 {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(HalError::TimerBusy { stage: "after restoration", .. })));
+            }
+        }
+    }
+
+    fn read(value: u8, midpoint_s: f64) -> TimedByte {
+        TimedByte { value, midpoint_s, duration_s: 0.001 }
+    }
+
+    #[test]
+    fn a814_snapshot_rejects_saturation_unlock_and_unstable_reads() {
+        let mut reply = [b'A', b'8', 3, 0x40, 0x50, 0x52, 0x34, 0x95, 0xAC, 0, 1, 0];
+        let sample = a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().unwrap();
+        assert_eq!(sample.psn, 0x034050);
+        assert!(sample.rpm > 1400.0 && sample.rpm < 1450.0);
+        reply[9] = 1;
+        assert!(a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().is_none());
+        reply[9] = 0;
+        reply[5..7].copy_from_slice(&0x7FFFu16.to_be_bytes());
+        assert!(a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().is_none());
+        reply[5..7].fill(0);
+        assert!(a814_tracking_sample(&reply, 1.0, 22_000.0).unwrap().is_none());
+        assert!(a814_tracking_sample(&reply[..11], 1.0, 22_000.0).is_err());
+    }
+
+    #[test]
+    fn usb_timer_spans_multiple_high_bytes_and_rejects_clip_or_reset() {
+        let before = read(0x50, 0.0);
+        let low = read(0x89, 0.001);
+        assert_eq!(usb_timer_ticks(&before, &low, &read(0x54, 0.002)), Some(0x1289 as f64));
+        assert_eq!(usb_timer_ticks(&before, &low, &read(0x7f, 0.002)), None);
+        assert_eq!(usb_timer_ticks(&read(0x7e, 0.0), &low, &read(0x41, 0.002)), None);
+    }
 }

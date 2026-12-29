@@ -20,7 +20,7 @@ Traditionally, this requires burning test discs, photographing them, and manuall
 
 ## Requirements
 
-- **OS**: Windows (uses native Windows SPTI; administrator privileges may be required depending on your system's optical drive access policy).
+- **OS**: Windows (SPTI) or Linux (SG_IO). The account running the CLI needs access to the optical device.
 - **Toolchain** (to build from source): Rust 1.85+ (Edition 2024).
 - **Optical Drive**: MediaTek MT1809-based DVD writers (tested on Pioneer DVR-220L).
 - **Media**: Blank DVD-R (recorded DVD-R readback mode is also supported).
@@ -37,7 +37,48 @@ The standalone executable is produced at `target\release\litho-core.exe`.
 
 ---
 
-## Usage
+## Linux
+
+Build and inspect the connected drive and disc:
+
+```sh
+cargo build --release --bin litho-core
+./target/release/litho-core info /dev/sr0
+```
+
+`info` opens the drive read-only and uses standard MMC commands for identity, profile, disc
+status, and DVD-R media ID. The Linux calibration path opens the device read/write to configure
+the drive and checks its SCSI identity before using the MT1809 driver. On Linux this path currently
+accepts the Pioneer DVR-220L and the ASUS SDRW-08D2S-U (A814) described below. Linux requires `CAP_SYS_RAWIO` for
+vendor-specific SCSI commands on `/dev/sr*`. Live calibration through SG_IO still needs
+validation on the Pioneer.
+
+```sh
+./target/release/litho-core calibrate /dev/sr0 --export-dis disc_preset.json
+```
+
+### ASUS SDRW-08D2S-U (A814)
+
+On Linux, the ASUS path detects blank sequential DVD-R (0x0011) or DVD-RW
+(0x0014, experimental) from the MMC profile and disc status. Use the same command
+for both. Recorded media, restricted-overwrite DVD-RW and DVD+RW are rejected.
+Calibration does not erase, format or record the disc. The sampler uses the drive's existing spindle speed and exports the capacity reported
+by the blank track. The example uses an elevated shell for vendor-specific SCSI access.
+
+```sh
+sudo ./target/release/litho-core calibrate /dev/sr0 --anchors 16 --window 4 \
+  --export-dis disc_preset.json
+```
+
+For an ASUS with the [A814 snapshot firmware](../../firmware/asus-a814/README.md), use
+`--sampler snapshot` to read sector and angle in one USB response. Use
+`--sampler legacy` for the individual XDATA reads. Both modes use the same calibration fit.
+
+Increase `--window` to collect more samples at each radius. Increase `--anchors` to sample
+more positions across the disc. Use the same anchors and compare two scans to check repeatability
+before interpreting changes in the fitted RMS.
+
+## Windows Usage
 
 ### 1. Inspect Drive & Disc
 

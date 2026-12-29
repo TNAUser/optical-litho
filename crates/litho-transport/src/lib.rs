@@ -7,6 +7,8 @@
 
 pub mod mock;
 pub mod mt1809;
+#[cfg(target_os = "linux")]
+mod sg_io;
 #[cfg(windows)]
 pub mod spti;
 
@@ -21,6 +23,8 @@ pub use mt1809::{
     LutConfigAck, MMIO_4000_DUMP_LEN, MT1809_RAW_PSN_MAGIC, Mt1809Protocol, OPTICAL_SCAN_FRAME_LEN,
     OpticalFeedback, OpticalScanSample, SERVO_DSP_PAGE_DUMP_LEN,
 };
+#[cfg(target_os = "linux")]
+pub use sg_io::SgIoTransport;
 #[cfg(windows)]
 pub use spti::SptiTransport;
 
@@ -74,6 +78,19 @@ mod tests {
             hist[1].cdb,
             vec![0xF1, 0x01, 0x00, 0x00, 0x8A, 0x27, 0, 0, 0, 0x00, 0, 0]
         );
+    }
+
+    #[test]
+    fn asus_a814_xdata_uses_verified_ten_byte_commands() {
+        let mock = MockScsiTransport::from_queue([Ok(vec![0, 0, 0, 0x10]), Ok(vec![])]);
+        let mut proto = Mt1809Protocol::with_profile(mock, DebugCdbProfile::ASUS_A814);
+
+        assert_eq!(proto.read_mem8(0x40d0).unwrap(), 0x10);
+        proto.write_mem8(0x482e, 3).unwrap();
+        let history = proto.transport().history();
+        assert_eq!(history[0].cdb, [0xf1, 0x02, 0, 0, 0x40, 0xd0, 1, 0, 0, 0]);
+        assert_eq!(history[0].expected_read_len, 4);
+        assert_eq!(history[1].cdb, [0xf1, 0x01, 0, 0, 0x48, 0x2e, 0, 0, 0, 3]);
     }
 
     #[test]

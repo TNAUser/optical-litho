@@ -806,11 +806,12 @@ pub fn calibrate_disc<H: CalibrationHal>(
                 }
                 windows.push((lba, raw));
             }
+            Err(e @ HalError::TimerBusy { .. }) => return Err(e.into()),
             Err(e) => {
                 consecutive_hal_errs += 1;
                 if consecutive_hal_errs >= 5 && windows.is_empty() {
                     return Err(CalibrationError::InsufficientData(format!(
-                        "Drive failed to lock LPP/focus on first 5 anchors ({e})"
+                        "Sampling failed on the first 5 anchors (last error: {e})"
                     )));
                 }
                 hal_warnings.push(CalibrationWarning {
