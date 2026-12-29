@@ -17,7 +17,7 @@ sudo python3 install.py enter-boot /dev/sr0
 sudo python3 install.py backup /dev/sr0 stock.bin
 ```
 
-The installer creates the dump as owner-only. Make the local file readable by your account before building the patch. The CDD helper uses the pinned [odd-firmware-toolkit](https://github.com/TNAUser/odd-firmware-toolkit) codec.
+The installer creates the dump as owner-only. Make the local file readable by your account before building the patch. The CDD helper uses the MT1887 library pinned to [toolkit commit 2688a6d](https://github.com/Txoka/odd-firmware-toolkit/commit/2688a6d1de5ee346bce04ca019b2dba734c3a9af) from [toolkit PR #1](https://github.com/TNAUser/odd-firmware-toolkit/pull/1). The library regenerates every compressed block. Optical Litho selects the encoders for two groups of blocks to preserve their combined sizes. The fixed build checks that all other blocks stay in place and that exactly the seven qualified 4 KiB sectors change. The default toolkit CLI does not apply this policy.
 
 ```sh
 sudo chown "$(id -u):$(id -g)" stock.bin
@@ -31,6 +31,8 @@ cargo run --locked --manifest-path cdd/Cargo.toml -- \
 Stock SHA-256 `b2f091f4b43406b83632ae04abf808db0ad6c1252cfa74125dff5cbbdd0e418b`.
 
 Snapshot SHA-256 `516c5b1d5cd5a802cc93853343d69ad4734026d939e8d5f69b31f46be1b34318`.
+
+To test the build offline, run `python3 test_rebuild.py stock.bin` with the qualified stock file. This rebuilds in a temporary directory, runs the handler tests and checks both digests against the installer constants. It never opens the drive.
 
 ## Install and verify
 

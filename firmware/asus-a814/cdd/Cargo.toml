@@ -7,4 +7,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-mt1809-cdd = { git = "https://github.com/TNAUser/odd-firmware-toolkit.git", rev = "72091283bc96091fd624d7fe64c333378068579a" }
+mt1887-cdd = { git = "https://github.com/Txoka/odd-firmware-toolkit.git", rev = "2688a6d1de5ee346bce04ca019b2dba734c3a9af" }
